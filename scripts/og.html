@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>여권검산 OG 이미지</title>
+<style>
+  @font-face { font-family: "Pretendard"; src: url("../assets/fonts/Pretendard-Regular.otf") format("opentype"); font-weight: 400; }
+  @font-face { font-family: "Pretendard"; src: url("../assets/fonts/Pretendard-SemiBold.otf") format("opentype"); font-weight: 600; }
+  @font-face { font-family: "Pretendard"; src: url("../assets/fonts/Pretendard-ExtraBold.otf") format("opentype"); font-weight: 800; }
+  :root { --paper:#F4EFE4; --paper2:#FBF8F1; --ink:#13202E; --red:#B3382C; --green:#1C5B47; --amber:#93600F; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body {
+    background: var(--ink); color: var(--paper);
+    font-family: "Pretendard", sans-serif; letter-spacing: -0.03em;
+    display: grid; grid-template-columns: 1.24fr 0.76fr; gap: 30px; padding: 52px 56px 44px 64px;
+  }
+  .left { display: flex; flex-direction: column; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand svg { width: 36px; height: 36px; color: var(--paper); }
+  .brand b { font-size: 28px; font-weight: 800; letter-spacing: -0.04em; }
+  .brand span { font-family: ui-monospace, Menlo, monospace; font-size: 12px; letter-spacing: 0.2em; opacity: 0.62; margin-left: 4px; }
+  .eyebrow { margin-top: 44px; font-family: ui-monospace, Menlo, monospace; font-size: 15px; letter-spacing: 0.02em; opacity: 0.72; display: flex; align-items: center; gap: 9px; }
+  .eyebrow i { width: 9px; height: 9px; border-radius: 50%; background: #D55345; display: inline-block; }
+  h1 { margin: 18px 0 0; font-size: 64px; line-height: 1.14; font-weight: 800; letter-spacing: -0.055em; white-space: nowrap; }
+  h1 em { font-style: normal; background: var(--paper); color: var(--ink); padding: 0 0.1em 0.05em; margin: 0 0.03em; }
+  .sub { margin-top: 20px; font-size: 21px; line-height: 1.55; opacity: 0.82; font-weight: 400; max-width: 640px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 9px; margin-top: auto; }
+  .pill { font-family: ui-monospace, Menlo, monospace; font-size: 14px; padding: 7px 12px; border: 1px solid rgba(244,239,228,0.45); border-radius: 999px; }
+  .pill b { font-family: "Pretendard"; font-weight: 600; }
+  .src { margin-top: 18px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; opacity: 0.58; letter-spacing: 0; }
+  .right { position: relative; display: flex; align-items: center; justify-content: center; }
+  .passport {
+    width: 100%; background: var(--paper2); color: var(--ink); border-radius: 3px; padding: 22px 20px 18px;
+    box-shadow: 12px 12px 0 rgba(0,0,0,0.45); transform: rotate(1.6deg); position: relative;
+  }
+  .passport::before { content: ""; position: absolute; inset: 9px; border: 1px solid rgba(19,32,46,0.28); pointer-events: none; }
+  .p-head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid var(--ink); padding-bottom: 10px; }
+  .p-head b { font-size: 21px; font-weight: 800; letter-spacing: -0.04em; }
+  .p-head span { font-family: ui-monospace, Menlo, monospace; font-size: 11px; opacity: 0.6; }
+  .p-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 15px 0; border-bottom: 1px solid #D7CDBA; }
+  .p-row:last-of-type { border-bottom: 0; }
+  .p-name { font-size: 27px; font-weight: 800; letter-spacing: -0.045em; }
+  .p-rule { font-family: ui-monospace, Menlo, monospace; font-size: 11px; opacity: 0.62; margin-top: 3px; }
+  .stamp { width: 76px; height: 76px; border-radius: 50%; border: 3px double currentColor; display: flex; flex-direction: column; align-items: center; justify-content: center; transform: rotate(-8deg); font-weight: 800; }
+  .stamp b { font-size: 19px; line-height: 1; letter-spacing: -0.04em; }
+  .stamp small { font-family: ui-monospace, Menlo, monospace; font-size: 9px; margin-top: 4px; font-weight: 600; }
+  .stamp.ok { color: var(--green); }
+  .stamp.no { color: var(--red); }
+  .p-foot { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #BDB09A; font-size: 11px; opacity: 0.62; font-family: ui-monospace, Menlo, monospace; letter-spacing: 0; }
+</style>
+</head>
+<body>
+  <div class="left">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="7" y="3" width="24" height="32" rx="3.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="19" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13 23h12M13 27.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="29" cy="28" r="6.5" fill="none" stroke="#D55345" stroke-width="1.8"/><path d="M26 28l2 2 3.4-4" fill="none" stroke="#D55345" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <b>여권검산</b><span>PASSPORT CHECK</span>
+    </div>
+    <div class="eyebrow"><i></i>GenRank.com 2026-52주 × 외교부 출입국정보 2026-12-25</div>
+    <h1>AI가 1위로 꼽은 나라,<br><em>내 여권</em>으로 갈 수 있나.</h1>
+    <p class="sub">출국일과 여권 만료일만 넣으면, AI가 꼽은 나라 3곳을 30초 만에 검산.</p>
+    <div class="pills">
+      <span class="pill"><b>일본</b> 0개월</span>
+      <span class="pill"><b>몰디브</b> 1개월</span>
+      <span class="pill"><b>셰겐</b> 3개월</span>
+      <span class="pill"><b>동남아</b> 6개월</span>
+    </div>
+    <div class="src">출처: GenRank.com · 여권 규정 2026-12-25 확인 · 참고용 검산</div>
+  </div>
+  <div class="right">
+    <div class="passport">
+      <div class="p-head"><b>여권 검산표</b><span>2026-52 · 예시</span></div>
+      <div class="p-row">
+        <div><div class="p-name">일본</div><div class="p-rule">잔여기간 제한 없음 · 체류기간 내 유효</div></div>
+        <div class="stamp ok"><b>가능</b><small>+158일</small></div>
+      </div>
+      <div class="p-row">
+        <div><div class="p-name">대만</div><div class="p-rule">입국일 기준 6개월 · 23일 부족</div></div>
+        <div class="stamp no"><b>불가</b><small>-23일</small></div>
+      </div>
+      <div class="p-row">
+        <div><div class="p-name">싱가포르</div><div class="p-rule">입국일 기준 6개월 · 23일 부족</div></div>
+        <div class="stamp no"><b>불가</b><small>-23일</small></div>
+      </div>
+      <div class="p-foot">“여권 6개월”은 만능이 아님 — 일본은 0개월, 몰디브는 1개월.</div>
+    </div>
+  </div>
+</body>
+</html>

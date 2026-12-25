@@ -1,0 +1,1165 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+여권검산 정적 사이트 빌더.
+
+사용법:
+    python3 scripts/build_site.py            # 스냅샷 데이터로 index/countries/purposes 생성
+    SITE_URL=https://my-site.netlify.app python3 scripts/build_site.py
+                                             # 절대 canonical / og:url / sitemap.xml 포함
+
+GenRank.com 공개 순위(2026-52주, 2026-12-20 에디션)와
+외교부 해외안전여행·각국 공관 안내(2026-12-25 확인)를 바탕으로 정리한 스냅샷이다.
+"""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+from datetime import date, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SITE_URL = (os.environ.get("SITE_URL") or "").strip().rstrip("/")
+
+EDITION_WEEK = "2026-52"
+EDITION_DATE = "2026-12-20"
+EDITION_DATE_KO = "2026년 12월 20일"
+FETCHED_AT = "2026-12-25"
+METHODOLOGY = "v7.2"
+GENRANK_BASE = "https://www.genrank.com"
+CATEGORY_KEY = "places-travel-countries"
+CATEGORY_URL = f"{GENRANK_BASE}/ko-kr/c/{CATEGORY_KEY}"
+
+# ---------------------------------------------------------------------------
+# GenRank 스냅샷 (2026-12-25 공개 페이지에서 확인, 2026-52주 · 2026-12-20 에디션)
+# ---------------------------------------------------------------------------
+CATEGORY_TOP = [
+    # rank, name, score, prev_rank(2026-51)
+    (1, "일본", 359.7, 1),
+    (2, "베트남", 322.3, 2),
+    (3, "태국", 243.1, 3),
+    (4, "대만", 192.8, 4),
+    (5, "이탈리아", 177.9, 5),
+    (6, "몰디브", 104.1, 7),
+    (7, "싱가포르", 101.4, 6),
+    (8, "스페인", 95.2, 8),
+    (9, "필리핀", 79.8, 9),
+    (10, "인도네시아", 70.4, 10),
+]
+
+# 국가 카테고리 상위 10위 밖이지만 질문별 추천 3위 안에 드는 나라 (카테고리 페이지 상위 50위에서 확인)
+EXTRA_CATEGORY = {
+    "라오스": (18, 38.6, None),   # 2026-52주 국가 순위 18위, 점수 38.6
+    "이집트": (16, 41.5, None),   # 2026-52주 국가 순위 16위, 점수 41.5
+}
+
+
+def category_info(name):
+    for (r, n, s, p) in CATEGORY_TOP:
+        if n == name:
+            return r, s, p
+    return EXTRA_CATEGORY[name]
+
+
+# 질문별 상위 3개 (GenRank.com 질문 페이지의 "GenRank.com 순위" 표에서 확인)
+PURPOSES = [
+    {
+        "id": "first", "label": "첫 해외여행", "chip": "첫 해외여행", "short": "첫 해외",
+        "question": "첫 해외여행으로 가기 좋은 나라 추천해 줘",
+        "qSlug": "travel-countries-best-general-2", "qScore": 83,
+        "items": [
+            {"name": "일본", "rank": 1, "score": 100.0, "mention": "24/24"},
+            {"name": "대만", "rank": 2, "score": 59.2, "mention": "23/24"},
+            {"name": "싱가포르", "rank": 3, "score": 48.6, "mention": "21/24"},
+        ],
+    },
+    {
+        "id": "winter", "label": "겨울에 따뜻한 곳", "chip": "겨울 따뜻한 곳", "short": "겨울 따뜻",
+        "question": "겨울에 따뜻하게 여행할 수 있는 나라 어디야?",
+        "qSlug": "travel-countries-best-general-5", "qScore": 33,
+        "items": [
+            {"name": "태국", "rank": 1, "score": 86.8, "mention": "23/24"},
+            {"name": "베트남", "rank": 2, "score": 67.8, "mention": "24/24"},
+            {"name": "필리핀", "rank": 3, "score": 52.4, "mention": "22/24"},
+        ],
+    },
+    {
+        "id": "budget", "label": "물가 싼 곳", "chip": "물가 싼 곳", "short": "물가",
+        "question": "물가 싸고 여행하기 좋은 나라 추천해 줘",
+        "qSlug": "travel-countries-best-general-4", "qScore": 100,
+        "items": [
+            {"name": "베트남", "rank": 1, "score": 100.0, "mention": "24/24"},
+            {"name": "태국", "rank": 2, "score": 63.6, "mention": "24/24"},
+            {"name": "라오스", "rank": 3, "score": 38.6, "mention": "17/24"},
+        ],
+    },
+    {
+        "id": "best", "label": "여행하기 가장 좋은 곳", "chip": "가장 좋은 여행지", "short": "최고 여행지",
+        "question": "여행하기 가장 좋은 나라는 어디인가?",
+        "qSlug": "countries-visit-ko", "qScore": 75,
+        "items": [
+            {"name": "일본", "rank": 1, "score": 90.3, "mention": "24/24"},
+            {"name": "스페인", "rank": 2, "score": 46.0, "mention": "18/24"},
+            {"name": "베트남", "rank": 3, "score": 44.9, "mention": "20/24"},
+        ],
+    },
+    {
+        "id": "honeymoon", "label": "신혼여행", "chip": "신혼여행", "short": "신혼",
+        "question": "신혼여행 가기 좋은 나라 추천해 줘",
+        "qSlug": "travel-countries-best-general-6", "qScore": 67,
+        "items": [
+            {"name": "몰디브", "rank": 1, "score": 91.4, "mention": "23/24"},
+            {"name": "이탈리아", "rank": 2, "score": 58.8, "mention": "24/24"},
+            {"name": "스페인", "rank": 3, "score": 26.4, "mention": "13/24"},
+        ],
+    },
+    {
+        "id": "parents", "label": "효도여행", "chip": "효도여행", "short": "효도",
+        "question": "부모님 모시고 효도여행 가기 좋은 나라 어디야?",
+        "qSlug": "travel-countries-best-general-3", "qScore": 17,
+        "items": [
+            {"name": "일본", "rank": 1, "score": 81.4, "mention": "22/24"},
+            {"name": "대만", "rank": 2, "score": 73.9, "mention": "23/24"},
+            {"name": "베트남", "rank": 3, "score": 49.5, "mention": "19/24"},
+        ],
+    },
+    {
+        "id": "history", "label": "역사·문화 여행", "chip": "역사·문화", "short": "역사문화",
+        "question": "역사와 문화 볼거리 많은 나라 추천해 줘",
+        "qSlug": "travel-countries-best-general", "qScore": 0,
+        "items": [
+            {"name": "이탈리아", "rank": 1, "score": 91.0, "mention": "22/24"},
+            {"name": "일본", "rank": 2, "score": 52.5, "mention": "20/24"},
+            {"name": "이집트", "rank": 3, "score": 35.4, "mention": "15/24"},
+        ],
+    },
+]
+
+# 나라별 여권 규정 (ruleType: from_entry | from_departure | no_fixed)
+# months: ruleType이 from_entry/from_departure일 때 필요한 개월 수
+COUNTRIES = {
+    "일본": {
+        "id": "japan", "nameEn": "Japan", "slug": "%EC%9D%BC%EB%B3%B8",
+        "ruleType": "no_fixed", "months": 0,
+        "ruleLabel": "잔여기간 제한 없음", "ruleShort": "체류 기간 내 유효",
+        "basisKo": "귀국일",
+        "ruleDetail": "일본은 입국에 필요한 여권 잔여 유효기간을 따로 정하지 않습니다. 유효한 여권이면 되고, 체류 예정기간보다 유효기간이 더 많이 남은 여권을 권장합니다. 다만 귀국일까지는 여권이 유효해야 합니다.",
+        "note": "“일본은 6개월”이라는 말이 널리 도는데, 주한 일본 공관 Q&A는 6개월을 요구하지 않는다고 답합니다. 6개월 기준과 달리 체류기간만 덮으면 됩니다.",
+        "visa": "90일 이내 단기체재 무비자 (취업·보수 활동 제외)",
+        "ruleExample": "2027-03-12 입국 · 3박 4일이면 2027-03-15까지 유효하면 됩니다.",
+        "sources": [
+            {"label": "주부산일본국총영사관 Q&A (2023-12-07)", "url": "https://www.busan.kr.emb-japan.go.jp/itpr_ko/00_000518.html"},
+            {"label": "주오사카 대한민국 총영사관 일본 입국 안내 (2026-11-25)", "url": "https://www.mofa.go.kr/jp-osaka-ko/brd/m_26891/view.do?seq=1945854"},
+        ],
+    },
+    "베트남": {
+        "id": "vietnam", "nameEn": "Vietnam", "slug": "%EB%B2%A0%ED%8A%B8%EB%82%A8",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "무비자로 입국하는 경우 유효기간이 6개월 이상 남아 있는 여권이 필요합니다. 여행 출발일이 아니라 베트남에 도착해 입국하는 날을 기준으로 계산합니다.",
+        "note": "45일 무비자는 2028-03-14까지 한시 적용입니다. 긴급여권으로는 무비자 입국이 불가합니다.",
+        "visa": "45일 무비자 (2025-03-15~2028-03-14 한시) · 긴급여권 불가",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "주베트남 대한민국 대사관 출입국 FAQ (2026-12-15)", "url": "https://overseas.mofa.go.kr/vn-ko/brd/m_26405/view.do?seq=11"},
+            {"label": "주베트남 대한민국 대사관 무사증 45일 연장 (2025-03-11)", "url": "https://overseas.mofa.go.kr/vn-ko/brd/m_2203/view.do?seq=1345931"},
+        ],
+    },
+    "태국": {
+        "id": "thailand", "nameEn": "Thailand", "slug": "%ED%83%9C%EA%B5%AD",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "태국 입국심사대는 많은 경우 유효기간 6개월 이상의 여권을 요구합니다. 외교부 해외안전여행도 여권 유효기간 6개월 미만을 입국 거부 사유로 안내합니다. 태국 안내에는 기준일이 명시되어 있지 않아 입국일 기준으로 계산하는 것이 안전합니다.",
+        "note": "한국은 한-태 사증면제협정으로 90일 무비자입니다. 한국으로 입국하는 날까지 여권이 유효해야 하고, TDAC를 입국 3일 이내 작성해야 합니다.",
+        "visa": "90일 무비자 (한-태 사증면제협정) · TDAC 입국 3일 이내",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "외교부 해외안전여행 · 태국 출입국정보", "url": "https://0404.go.kr/ntnSafetyInfo/260/detail"},
+            {"label": "주태국 대한민국 대사관 여권 관리 유의사항 (2023-03-09)", "url": "https://overseas.mofa.go.kr/th-ko/brd/m_3172/view.do?seq=1095033"},
+            {"label": "주한태국대사관", "url": "https://seoul.thaiembassy.org/kr/"},
+        ],
+    },
+    "대만": {
+        "id": "taiwan", "nameEn": "Taiwan", "slug": "%EB%8C%80%EB%A7%8C",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "무사증 입국 시 입국일 기준 여권 잔여 유효기간이 최소 6개월 이상이어야 합니다. 6개월 미만인 경우 예외 없이 입국이 허용되지 않습니다.",
+        "note": "좌석이 확정된 귀국 또는 제3국행 항공권이 필요합니다. 여권 만료일이 입국일+6개월보다 뒤여야 합니다.",
+        "visa": "90일 무비자 (좌석 확정 귀국·제3국행 항공권 필요)",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "주타이베이 대한민국 대표부 공지", "url": "https://overseas.mofa.go.kr/tw-ko/brd/m_1452/view.do?seq=1024884"},
+        ],
+    },
+    "싱가포르": {
+        "id": "singapore", "nameEn": "Singapore", "slug": "%EC%8B%B1%EA%B0%80%ED%8F%AC%EB%A5%B4",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "싱가포르 입국 요건은 입국일(도착일) 기준 최소 6개월의 여권 유효기간입니다. ICA는 2026년 1월 30일부터 여권 유효기간 6개월 미만 등 입국 요건 미충족자에게 탑승 금지 지침(NBD)을 시행합니다.",
+        "note": "SG Arrival Card를 입국 전 3일 이내에 제출해야 합니다.",
+        "visa": "90일 무비자 · SG Arrival Card(입국 3일 이내)",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "싱가포르 ICA Ask (입국일 기준 6개월)", "url": "https://ask.gov.sg/ica/questions/clos83fvw01lj5k0wp90sbtq5"},
+            {"label": "주싱가포르 대한민국 대사관 탑승 금지 지침 안내 (2025-12-02)", "url": "https://www.mofa.go.kr/sg-ko/brd/m_11935/view.do?seq=1346992"},
+        ],
+    },
+    "필리핀": {
+        "id": "philippines", "nameEn": "Philippines", "slug": "%ED%95%84%EB%A6%AC%ED%95%80",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "필리핀 입국일 현재 6개월 이상 유효기간이 남은 여권이 필요합니다. 6개월 미만인 경우 입국이 거부될 수 있습니다.",
+        "note": "30일 무비자이며 30일 이상 체류하려면 연장이 필요합니다. eTravel 등록을 출발 72시간 이내에 마칩니다.",
+        "visa": "30일 무비자 · eTravel 등록(출발 72시간 이내)",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "주필리핀 대한민국 대사관 입국 점검 사항 (2026-02-26)", "url": "https://ph.mofa.go.kr/ph-ko/brd/m_27094/view.do?seq=1331456"},
+            {"label": "필리핀 관광부 여권 안내", "url": "https://www.philippinetourism.co.kr/travel/passport"},
+        ],
+    },
+    "라오스": {
+        "id": "laos", "nameEn": "Laos", "slug": "%EB%9D%BC%EC%98%A4%EC%8A%A4",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월(180일)", "ruleShort": "입국일 + 180일",
+        "basisKo": "입국일",
+        "ruleDetail": "라오스는 도착일(입국일)부터 여권 유효기간이 6개월(180일) 이상 남아 있어야 합니다. 라오스 eVisa 공식 안내도 도착일부터 180일이 넘게 남은 여권을 요구합니다.",
+        "note": "30일 무비자이고 연장은 되지 않습니다. Lao Digital Immigration Form(LDIF) 등록이 필요합니다.",
+        "visa": "30일 무비자 (연장 불가) · LDIF 등록",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "Lao eVisa 공식 FAQ (도착일부터 180일)", "url": "https://laoevisa.gov.la/faq"},
+            {"label": "주라오스 대한민국 대사관 입국 시 유의사항 (2026-10-02)", "url": "https://www.mofa.go.kr/la-ko/brd/m_27006/view.do?seq=1337712"},
+        ],
+    },
+    "스페인": {
+        "id": "spain", "nameEn": "Spain", "slug": "%EC%8A%A4%ED%8E%98%EC%9D%B8",
+        "ruleType": "from_departure", "months": 3,
+        "ruleLabel": "셰겐 출국일 기준 3개월", "ruleShort": "출국일 + 3개월",
+        "basisKo": "셰겐 지역 출국일",
+        "ruleDetail": "솅겐 지역 입국 요건은 체류 예정 기간을 포함해 솅겐 지역을 출국하는 날부터 3개월 이상 유효하고, 최근 10년 이내에 발급된 여권을 소지하는 것입니다.",
+        "note": "솅겐 90일/180일 무비자입니다. 여러 솅겐 국가를 돈다면 솅겐 지역을 최종 출국하는 날을 기준으로 계산합니다. 최근 10년 이내 발급된 여권이어야 합니다.",
+        "visa": "솅겐 90일/180일 무비자",
+        "ruleExample": "2027-03-12 입국 · 3박 4일(2027-03-15 출국)이면 2027-06-15까지 유효해야 합니다.",
+        "sources": [
+            {"label": "주스페인 대한민국 대사관 여권 잔여 유효기간 안내 (2026-02-11)", "url": "https://esp.mofa.go.kr/es-ko/brd/m_8086/view.do?seq=1327825"},
+            {"label": "스페인 내무부 입국 요건", "url": "https://www.interior.gob.es/opencms/en/servicios-al-ciudadano/tramites-y-gestiones/extranjeria/regimen-general/entrada-requisitos-y-condiciones"},
+            {"label": "EU Your Europe – 솅겐 입국 요건", "url": "https://europa.eu/youreurope/citizens/travel/entry-exit/non-eu-nationals/index_en.htm"},
+        ],
+    },
+    "이탈리아": {
+        "id": "italy", "nameEn": "Italy", "slug": "%EC%9D%B4%ED%83%88%EB%A6%AC%EC%95%84",
+        "ruleType": "from_departure", "months": 3,
+        "ruleLabel": "셰겐 출국일 기준 3개월", "ruleShort": "출국일 + 3개월",
+        "basisKo": "셰겐 지역 출국일",
+        "ruleDetail": "이탈리아를 포함한 솅겐 지역 입국 요건은 체류 예정 기간을 포함해 솅겐 지역을 출국하는 날부터 3개월 이상 유효하고, 최근 10년 이내에 발급된 여권을 소지하는 것입니다.",
+        "note": "솅겐 90일/180일 무비자입니다. 여러 솅겐 국가를 돈다면 솅겐 지역을 최종 출국하는 날을 기준으로 계산합니다. 최근 10년 이내 발급된 여권이어야 합니다.",
+        "visa": "솅겐 90일/180일 무비자",
+        "ruleExample": "2027-03-12 입국 · 3박 4일(2027-03-15 출국)이면 2027-06-15까지 유효해야 합니다.",
+        "sources": [
+            {"label": "EU Your Europe – 솅겐 입국 요건 (출국 후 3개월)", "url": "https://europa.eu/youreurope/citizens/travel/entry-exit/non-eu-nationals/index_en.htm"},
+            {"label": "솅겐 국경 규정 (EU) 2016/399 제6조", "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A32016R0399"},
+        ],
+    },
+    "몰디브": {
+        "id": "maldives", "nameEn": "Maldives", "slug": "%EB%AA%B0%EB%94%94%EB%B8%8C",
+        "ruleType": "from_entry", "months": 1,
+        "ruleLabel": "입국일 기준 1개월", "ruleShort": "입국일 + 1개월",
+        "basisKo": "입국일",
+        "ruleDetail": "몰디브 이민국은 MRZ가 있는 여권으로 유효기간이 1개월 이상 남아 있으면 된다고 안내합니다. 6개월을 요구하지 않습니다. 외교부 해외안전여행도 관광객에게는 1개월을 적고 있습니다.",
+        "note": "관광 도착비자 30일 무료입니다. IMUGA Traveller Declaration을 도착 96시간 전까지 제출해야 하며, 유효기간을 연장 표기한 여권은 입국할 수 없습니다.",
+        "visa": "도착비자 30일 무료 · IMUGA 신고(96시간 전)",
+        "ruleExample": "2027-03-12 입국이면 2027-04-12까지 유효하면 됩니다.",
+        "sources": [
+            {"label": "Maldives Immigration – Tourist Visa (2026-09-10 갱신)", "url": "https://www.immigration.gov.mv/visa/tourist-visa"},
+            {"label": "외교부 해외안전여행 · 몰디브", "url": "https://0404.go.kr/ntnSafetyInfo/309/detail"},
+            {"label": "Maldives Mission FAQ (2026-12-15)", "url": "https://mdvmission.gov.mv/de/articles/frequently-asked-questions-4"},
+        ],
+    },
+    "이집트": {
+        "id": "egypt", "nameEn": "Egypt", "slug": "%EC%9D%B4%EC%A7%91%ED%8A%B8",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "이집트 입국일부터 6개월 이상 유효한 여권이 필요합니다. 도착비자와 전자비자 모두 같은 기준을 확인합니다.",
+        "note": "도착비자 30일(US$36) 또는 전자비자(US$30)가 필요합니다. 2026-08-01부터 도착비자는 QR코드 방식으로 바뀌었습니다.",
+        "visa": "도착비자 30일 US$36 또는 e-Visa US$30",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "주이집트 대한민국 대사관 사증 안내", "url": "https://overseas.mofa.go.kr/eg-ko/wpge/m_11528/contents.do"},
+            {"label": "주이집트 대한민국 대사관 관광비자 안내", "url": "https://overseas.mofa.go.kr/eg-ko/brd/m_11530/view.do?seq=1337465"},
+        ],
+    },
+    "인도네시아": {
+        "id": "indonesia", "nameEn": "Indonesia", "slug": "%EC%9D%B8%EB%8F%84%EB%84%A4%EC%8B%9C%EC%95%84",
+        "ruleType": "from_entry", "months": 6,
+        "ruleLabel": "입국일 기준 6개월", "ruleShort": "입국일 + 6개월",
+        "basisKo": "입국일",
+        "ruleDetail": "인도네시아 도착일(입국일) 기준 6개월 이상 유효한 여권이 필요합니다. 도착비자·전자도착비자 신청 요건에도 같은 유효기간 기준이 있습니다.",
+        "note": "한국 일반여권은 도착비자(VOA·e-VOA, 50만 루피아) 등 입국 절차를 별도로 확인해야 합니다.",
+        "visa": "도착비자(VOA·e-VOA) 별도 확인",
+        "ruleExample": "2027-03-12 입국이면 2027-09-12까지 유효해야 합니다.",
+        "sources": [
+            {"label": "Indonesia Travel – 입국 시 6개월 유효 여권", "url": "https://www.indonesia.travel/kr/ko/travel-ideas/culture/visa-free-for-169-countries-to-travel-to-indonesia"},
+            {"label": "인도네시아 이민국 공식 e-Visa 포털", "url": "https://evisa.imigrasi.go.id/"},
+        ],
+    },
+}
+
+# 2026-12-25 기준 정부24/외교부 여권 재발급 안내
+PASSPORT_RENEWAL = {
+    "onlineUrl": "https://www.gov.kr/portal/service/serviceInfo/126200000030",
+    "infoUrl": "https://www.passport.go.kr/home/kor/contents.do?menuPos=11",
+    "feeUrl": "https://passport.go.kr/home/kor/contents.do?menuPos=41",
+    "processing": "근무일 기준 통상 8일 (국내). 성수기에는 지연될 수 있고, 온라인 재발급은 하루 정도 더 걸릴 수 있습니다.",
+    "fee": "10년 복수여권 58면 52,000원 (발급 40,000원 + 국제교류기여금 12,000원) + 온라인 결제 이용료 1.32~3.63%",
+    "target": "기존에 전자여권을 한 번이라도 발급받은 국민은 정부24에서 온라인 재발급 신청 가능. 생애 최초 발급·긴급여권 등은 여권사무 대행기관 방문.",
+    "checkedOn": FETCHED_AT,
+}
+
+# 샘플 케이스 5종 (오늘 2026-12-25 기준으로 모두 미래 날짜)
+SAMPLES = [
+    {"id": "tokyo", "label": "3월 도쿄 · 첫 해외", "fullLabel": "3월 도쿄, 첫 해외여행", "purpose": "first",
+     "departure": "2027-03-12", "nights": 3, "expiry": "2027-08-20", "overnight": False},
+    {"id": "winter", "label": "1월 겨울 · 따뜻한 곳", "fullLabel": "1월 겨울, 따뜻한 나라", "purpose": "winter",
+     "departure": "2027-01-15", "nights": 4, "expiry": "2027-07-10", "overnight": False},
+    {"id": "parents", "label": "4월 · 효도여행", "fullLabel": "4월 효도여행", "purpose": "parents",
+     "departure": "2027-04-10", "nights": 4, "expiry": "2027-10-15", "overnight": False},
+    {"id": "honeymoon", "label": "5월 · 신혼여행", "fullLabel": "5월 신혼여행", "purpose": "honeymoon",
+     "departure": "2027-05-20", "nights": 7, "expiry": "2027-08-20", "overnight": False},
+    {"id": "history", "label": "10월 · 역사문화", "fullLabel": "10월 역사·문화 여행", "purpose": "history",
+     "departure": "2027-10-02", "nights": 8, "expiry": "2028-01-05", "overnight": False},
+]
+
+
+# ---------------------------------------------------------------------------
+# 날짜 계산 (앱 JS와 같은 규칙)
+# ---------------------------------------------------------------------------
+def parse_iso(s: str) -> date:
+    y, m, d = map(int, s.split("-"))
+    return date(y, m, d)
+
+
+def add_months_clamped(s: str, months: int) -> str:
+    d = parse_iso(s)
+    total = (d.year * 12 + (d.month - 1)) + months
+    y, m0 = divmod(total, 12)
+    m = m0 + 1
+    # 다음 달 0일 = 이번 달 마지막 날
+    if m == 12:
+        next_first = date(y + 1, 1, 1)
+    else:
+        next_first = date(y, m + 1, 1)
+    last_day = (next_first - timedelta(days=1)).day
+    return date(y, m, min(d.day, last_day)).isoformat()
+
+
+def add_days(s: str, days: int) -> str:
+    return (parse_iso(s) + timedelta(days=days)).isoformat()
+
+
+def diff_days(a: str, b: str) -> int:
+    return (parse_iso(a) - parse_iso(b)).days
+
+
+def evaluate_rule(name: str, departure: str, nights: int, expiry: str, overnight: bool = False) -> dict:
+    """JS 앱의 evaluate()와 동일한 계산."""
+    entry = add_days(departure, 1 if overnight else 0)
+    ret = add_days(entry, nights)
+    c = COUNTRIES[name]
+    rt, m = c["ruleType"], c["months"]
+    if rt == "from_entry":
+        rule_date = add_months_clamped(entry, m)
+    elif rt == "from_departure":
+        rule_date = add_months_clamped(ret, m)
+    else:
+        rule_date = ret
+    required_until = max(rule_date, ret)
+    shortfall = diff_days(required_until, expiry)  # >0 이면 부족
+    margin = -shortfall
+    if expiry < entry or expiry < ret:
+        verdict = "fail"
+    elif shortfall > 0:
+        verdict = "fail"
+    elif margin <= 7:
+        verdict = "caution"
+    else:
+        verdict = "pass"
+    # 가장 늦은 입국일 (달력 개월 기준을 정확히 역산)
+    if rt == "no_fixed":
+        last_entry = add_days(expiry, -nights)
+    elif rt == "from_entry":
+        last_entry = add_months_clamped(expiry, -m)
+        # 보수적으로 역산값 검증: 필요일 <= 만료일이 될 때까지 하루씩 당김
+        while diff_days(max(add_months_clamped(last_entry, m), add_days(last_entry, nights)), expiry) > 0:
+            last_entry = add_days(last_entry, -1)
+    else:  # from_departure
+        last_ret = add_months_clamped(expiry, -m)
+        while diff_days(max(add_months_clamped(last_ret, m), last_ret), expiry) > 0:
+            last_ret = add_days(last_ret, -1)
+        last_entry = add_days(last_ret, -nights)
+    return {
+        "entry": entry, "return": ret, "requiredUntil": required_until, "margin": margin,
+        "verdict": verdict, "lastEntry": last_entry,
+        "remainingDays": diff_days(expiry, entry),
+        "requiredDays": max(diff_days(required_until, entry), 0),
+    }
+
+
+def build_data_js() -> dict:
+    data = {
+        "meta": {
+            "name": "여권검산",
+            "editionWeek": EDITION_WEEK,
+            "editionDate": EDITION_DATE,
+            "editionDateKo": EDITION_DATE_KO,
+            "fetchedAt": FETCHED_AT,
+            "methodology": METHODOLOGY,
+            "sourceName": "GenRank.com",
+            "categoryKey": CATEGORY_KEY,
+            "categoryName": "국가",
+            "categoryNameEn": "Countries",
+            "categoryUrl": CATEGORY_URL,
+            "categoryTotal": 86,
+            "snapshotNote": f"GenRank.com 공개 페이지에서 {FETCHED_AT} 확인한 {EDITION_WEEK}주({EDITION_DATE_KO} 에디션) 스냅샷",
+            "panel": [
+                {"name": "ChatGPT", "weight": 25}, {"name": "네이버 AI 브리핑", "weight": 23},
+                {"name": "Claude", "weight": 19}, {"name": "Gemini", "weight": 16},
+                {"name": "구글 AI 개요", "weight": 9}, {"name": "네이버 AI탭", "weight": 8},
+            ],
+        },
+        "categoryTop": [
+            {"rank": r, "name": n, "score": s, "prevRank": p,
+             "slug": COUNTRIES[n]["slug"], "entityUrl": f"{GENRANK_BASE}/ko-kr/e/{COUNTRIES[n]['slug']}"}
+            for (r, n, s, p) in CATEGORY_TOP
+        ],
+        "purposes": [],
+        "popular": {
+            "id": "all", "label": "인기 전체", "chip": "인기 전체", "short": "인기 전체",
+            "question": "GenRank.com 국가 카테고리 종합 순위 (질문 7개 합산)",
+            "qSlug": "", "qUrl": CATEGORY_URL, "qScore": None, "kind": "category",
+            "items": [
+                {"name": n, "rank": r, "score": s, "mention": "질문 7개 합산", "prevRank": p,
+                 "entityUrl": f"{GENRANK_BASE}/ko-kr/e/{COUNTRIES[n]['slug']}"}
+                for (r, n, s, p) in CATEGORY_TOP[:5]
+            ],
+        },
+        "countries": {},
+        "renewal": PASSPORT_RENEWAL,
+        "samples": SAMPLES,
+        "checkedOn": FETCHED_AT,
+    }
+    for p in PURPOSES:
+        qurl = f"{GENRANK_BASE}/ko-kr/q/{p['qSlug']}"
+        data["purposes"].append({
+            "id": p["id"], "label": p["label"], "chip": p["chip"], "short": p["short"],
+            "question": p["question"], "qSlug": p["qSlug"], "qUrl": qurl, "qScore": p["qScore"],
+            "kind": "question", "week": EDITION_WEEK,
+            "items": [
+                {"name": it["name"], "rank": it["rank"], "score": it["score"], "mention": it["mention"],
+                 "entityUrl": f"{GENRANK_BASE}/ko-kr/e/{COUNTRIES[it['name']]['slug']}"}
+                for it in p["items"]
+            ],
+        })
+    for name, c in COUNTRIES.items():
+        cr, cs, cp = category_info(name)
+        data["countries"][name] = {
+            "id": c["id"], "name": name, "nameEn": c["nameEn"], "slug": c["slug"],
+            "entityUrl": f"{GENRANK_BASE}/ko-kr/e/{c['slug']}",
+            "categoryRank": cr, "categoryScore": cs, "prevRank": cp,
+            "ruleType": c["ruleType"], "months": c["months"],
+            "ruleLabel": c["ruleLabel"], "ruleShort": c["ruleShort"], "basisKo": c["basisKo"],
+            "ruleDetail": c["ruleDetail"], "ruleExample": c["ruleExample"], "note": c["note"], "visa": c["visa"],
+            "sources": c["sources"], "checkedOn": FETCHED_AT,
+        }
+    return data
+
+
+# ---------------------------------------------------------------------------
+# HTML 조각
+# ---------------------------------------------------------------------------
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#13202E"/><rect x="16" y="12" width="32" height="40" rx="4" fill="#F4EFE4"/><circle cx="32" cy="27" r="6" fill="none" stroke="#13202E" stroke-width="2.5"/><path d="M23 40h18M23 45h12" stroke="#13202E" stroke-width="2.5" stroke-linecap="round"/><circle cx="43" cy="43" r="9" fill="none" stroke="#B3382C" stroke-width="2.5"/><path d="M39 43l3 3 5-6" fill="none" stroke="#B3382C" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+
+BRAND_SVG = """<svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect x="7" y="3" width="24" height="32" rx="3.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="19" cy="14" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M13 23h12M13 27.5h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="29" cy="28" r="6.5" fill="none" stroke="#B3382C" stroke-width="1.8"/><path d="M26 28l2 2 3.4-4" fill="none" stroke="#B3382C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+
+ARROW_SVG = """<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+
+CHECK_SVG = """<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.2 10.2l2.5 2.5 5.2-5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+
+
+def esc(s) -> str:
+    return html.escape(str(s), quote=True)
+
+
+def read_time_meta(title: str, desc: str, page_path: str, og_image_rel: str) -> str:
+    """페이지별 title/description/OG 메타."""
+    url = f"{SITE_URL}/{page_path.lstrip('/')}" if SITE_URL else ""
+    og_img = f"{SITE_URL}/{og_image_rel.lstrip('/')}" if SITE_URL else og_image_rel
+    canonical = f'<link rel="canonical" href="{esc(url)}">' if url else ""
+    og_url = f'<meta property="og:url" content="{esc(url)}">' if url else ""
+    return f"""  <title>{esc(title)}</title>
+  <meta name="description" content="{esc(desc)}">
+  {canonical}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="여권검산">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:title" content="{esc(title)}">
+  <meta property="og:description" content="{esc(desc)}">
+  <meta property="og:image" content="{esc(og_img)}">
+  {og_url}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{esc(title)}">
+  <meta name="twitter:description" content="{esc(desc)}">
+  <meta name="twitter:image" content="{esc(og_img)}">"""
+
+
+def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: str | None = None) -> str:
+    home = home_href if home_href is not None else f"{prefix}index.html"
+    return f"""<header class="topbar">
+  <div class="wrap topbar-in">
+    <a class="brand" href="{home}" aria-label="여권검산 홈">
+      {BRAND_SVG}
+      <span class="brand-name">여권검산</span>
+      <span class="brand-sub">PASSPORT CHECK</span>
+    </a>
+    <nav class="nav" aria-label="주요 메뉴">
+      <a href="{home}#checker">검산기</a>
+      <a href="{home}#recommend">질문별 추천</a>
+      <a href="{home}#rules">나라별 규정</a>
+      <a href="{home}#sources">출처</a>
+    </nav>
+    <span class="mode-badge" id="modeBadge" data-mode="snapshot" title="GenRank.com 2026-52주({EDITION_DATE_KO} 에디션) 스냅샷">{esc(mode_text)}</span>
+  </div>
+</header>"""
+
+
+def footer_html(prefix: str) -> str:
+    return f"""<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <p class="footer-brand">여권검산 <span>PASSPORT CHECK</span></p>
+      <p class="footer-line">AI가 1위로 꼽은 나라, 내 여권으로 갈 수 있나.</p>
+      <p class="footer-src">출처: GenRank.com · <a href="{CATEGORY_URL}" target="_blank" rel="noopener">국가 카테고리 원문 보기</a> · {EDITION_WEEK}주 ({EDITION_DATE_KO} 에디션) · 외교부 해외안전여행·각국 공관 안내 {FETCHED_AT} 확인</p>
+    </div>
+    <div class="footer-links">
+      <a href="{prefix}index.html#checker">30초 검산기</a>
+      <a href="{prefix}index.html#recommend">질문별 AI 추천</a>
+      <a href="{prefix}index.html#rules">나라별 여권 규정</a>
+      <a href="{prefix}index.html#sources">데이터 출처</a>
+    </div>
+  </div>
+  <div class="wrap footer-fine">
+    <p>이 서비스는 참고용 검산 도구입니다. 입국 허가 여부는 항공사와 현지 출입국 심사관이 결정합니다. 출발 전 외교부 해외안전여행(0404.go.kr)과 항공사 안내를 다시 확인하세요.</p>
+    <p>입력한 날짜는 브라우저 안에서만 계산되며 서버로 전송하거나 저장하지 않습니다. · GenRank.com 공모전 2027 개발 트랙 출품작</p>
+  </div>
+</footer>"""
+
+
+def rule_board_html() -> str:
+    """히어로 오른쪽 규칙 비교판 (장식용 데이터 시각화, 0/1/3/6개월)."""
+    rows = [
+        ("일본", "제한 없음", 0, "체류기간 내 유효"),
+        ("몰디브", "1개월", 1, "입국일 기준"),
+        ("이탈리아·스페인", "3개월", 3, "셰겐 출국일 기준"),
+        ("베트남·태국·대만·싱가포르·필리핀·라오스·이집트·인도네시아", "6개월", 6, "입국일 기준"),
+    ]
+    out = []
+    for name, val, months, basis in rows:
+        pct = max(4, round(months / 6 * 100))
+        out.append(
+            f'<div class="rb-row"><div class="rb-top"><span class="rb-name">{esc(name)}</span>'
+            f'<span class="rb-val">{esc(val)}</span></div>'
+            f'<div class="rb-track"><div class="rb-fill" style="width:{pct}%"></div></div>'
+            f'<div class="rb-basis">{esc(basis)}</div></div>'
+        )
+    return "\n".join(out)
+
+
+def build_index(data: dict) -> str:
+    title = "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나"
+    desc = ("출국일과 여권 만료일을 넣으면, GenRank.com이 이번 주 AI 6곳의 답에서 뽑은 나라별로 "
+            "여권 잔여 유효기간을 30초 만에 검산합니다. 일본 0개월·몰디브 1개월·동남아 6개월·솅겐 3개월 기준을 "
+            "외교부 해외안전여행과 각국 공관 안내(2026-12-25 확인)와 대조했습니다.")
+    meta = read_time_meta(title, desc, "index.html", "assets/og-image.png")
+
+    # purpose chips
+    chip_buttons = [
+        f'<button type="button" class="chip is-active" role="radio" aria-checked="true" data-purpose="all">인기 전체</button>'
+    ]
+    for p in data["purposes"]:
+        chip_buttons.append(
+            f'<button type="button" class="chip" role="radio" aria-checked="false" data-purpose="{p["id"]}">{esc(p["chip"])}</button>'
+        )
+
+    # sample chips
+    sample_buttons = []
+    for s in data["samples"]:
+        sample_buttons.append(
+            f'<button type="button" class="sample" data-sample="{s["id"]}">'
+            f'<span class="sample-dot" aria-hidden="true"></span>{esc(s["label"])}</button>'
+        )
+
+    # country options for direct pick
+    country_options = ['<option value="">AI 추천 목록대로</option>']
+    for name, c in data["countries"].items():
+        country_options.append(f'<option value="{c["id"]}">{esc(name)} — {esc(c["ruleLabel"])}</option>')
+
+    # recommendation rows (질문별 AI 추천 3곳)
+    rec_rows = []
+    for p in data["purposes"]:
+        items = "".join(
+            f'<span class="rec-item"><b>{it["rank"]}</b>{esc(it["name"])} <small>{it["score"]:.1f}</small></span>'
+            for it in p["items"]
+        )
+        rec_rows.append(
+            f'<li class="rec-row">'
+            f'<button type="button" class="rec-btn" data-purpose-jump="{p["id"]}">'
+            f'<span class="rec-q"><span class="rec-label">{esc(p["label"])}</span>'
+            f'<span class="rec-text">“{esc(p["question"])}”</span></span>'
+            f'<span class="rec-items">{items}</span>'
+            f'<span class="rec-go" aria-hidden="true">{ARROW_SVG}</span>'
+            f'</button></li>'
+        )
+
+    # rules table
+    rule_rows = []
+    for name, c in data["countries"].items():
+        src = c["sources"][0]
+        rule_rows.append(
+            f'<tr>'
+            f'<th scope="row"><a href="countries/{c["id"]}.html">{esc(name)}</a></th>'
+            f'<td><span class="rule-pill rule-{c["ruleType"]}">{esc(c["ruleLabel"])}</span></td>'
+            f'<td>{esc(c["basisKo"])}</td>'
+            f'<td class="col-visa">{esc(c["visa"])}</td>'
+            f'<td class="col-src"><a href="{esc(src["url"])}" target="_blank" rel="noopener">{esc(src["label"])}</a></td>'
+            f'</tr>'
+        )
+
+    # FAQ
+    faqs = [
+        ("일본은 여권 6개월이 꼭 필요한가요?",
+         "아니요. 주한 일본 공관 Q&A는 일본이 입국에 필요한 여권 잔여 유효기간을 별도로 규정하지 않는다고 답합니다. 다만 귀국일까지 여권이 유효해야 하고, 체류 예정기간보다 더 많이 남은 여권을 권장합니다."),
+        ("“여권 6개월”은 모든 나라에 적용되나요?",
+         "아니요. 나라마다 다릅니다. 베트남·태국·대만·싱가포르·필리핀·라오스·이집트·인도네시아는 입국일 기준 6개월을 요구하고, 이탈리아·스페인(솅겐)은 출국일 기준 3개월, 몰디브는 입국일 기준 1개월, 일본은 별도 잔여기간 제한이 없습니다. 이 검산기는 각 나라 공식 안내를 2026-12-25에 확인해 반영했습니다."),
+        ("출국일과 입국일이 다른데, 어느 날짜로 계산하나요?",
+         "베트남·태국·대만처럼 입국일 기준인 나라는 현지에 도착해 입국하는 날로 계산합니다. 밤 비행기로 다음 날 도착한다면 ‘현지에 다음 날 도착’에 체크하세요. 이탈리아·스페인(솅겐)은 솅겐 지역을 출국하는 날(귀국일) 기준입니다."),
+        ("여권을 새로 발급받으려면 얼마나 걸리나요?",
+         "외교부 안내 기준 근무일 기준 통상 8일(국내)입니다. 성수기에는 지연될 수 있고, 정부24 온라인 재발급은 하루 정도 더 걸릴 수 있습니다. 기존 전자여권 발급 이력이 있으면 정부24에서 온라인 신청이 가능합니다."),
+        ("입력한 날짜는 어디로 보내지나요?",
+         "어디로도 보내지 않습니다. 여권 번호·이름·생년월일은 아예 입력하지 않고, 출국일·여행 기간·여권 만료일만 브라우저 안에서 계산합니다. 마지막 검산 설정은 이 브라우저의 localStorage에만 남습니다."),
+        ("AI가 추천한 나라를 그대로 가야 하나요?",
+         "아니요. GenRank.com은 AI 서비스 6곳에 질문을 묻고 답변에 나온 나라를 센 ‘AI 추천 순위’입니다. 실제 여행 결정은 제약(예산·일정·동행)에 맞춰 고르시고, 이 검산기는 고른 나라의 여권 조건을 확인하는 데 쓰세요. 나라를 직접 고를 수도 있습니다."),
+    ]
+    faq_html = "".join(
+        f'<details class="faq"><summary>{esc(q)}</summary><div class="faq-a"><p>{esc(a)}</p></div></details>'
+        for q, a in faqs
+    )
+
+    html_doc = f"""<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#13202E">
+{meta}
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="preload" href="assets/fonts/Pretendard-Regular.otf" as="font" type="font/otf" crossorigin>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<a class="skip-link" href="#checker">검산기로 바로 가기</a>
+{header_html("")}
+
+<main>
+  <section class="hero wrap" aria-labelledby="heroTitle">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 · 외교부 출입국정보 {FETCHED_AT} 대조</p>
+      <h1 id="heroTitle">AI가 1위로 꼽은 나라,<br><em>내 여권</em>으로 갈 수 있나.</h1>
+      <p class="lede">출국일과 여권 만료일을 넣으면, GenRank.com이 AI 6곳의 답에서 뽑은 나라별로 <strong>여권 잔여 유효기간</strong>을 30초 만에 검산합니다. 예약 버튼을 누르기 전에요.</p>
+      <ul class="hero-points">
+        <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
+        <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
+        <li>{CHECK_SVG}<span>입력한 날짜는 브라우저 밖으로 나가지 않음 · 이름·여권번호 입력 없음</span></li>
+      </ul>
+    </div>
+    <aside class="rule-board" aria-label="나라별 여권 기준 비교">
+      <div class="rb-head">
+        <span class="rb-kicker">규칙 비교판</span>
+        <span class="rb-note">필요한 잔여 유효기간</span>
+      </div>
+      {rule_board_html()}
+      <p class="rb-foot">기준을 정하지 않은 나라(일본)를 6개월로 계산하면 멀쩡한 여권을 바꾸게 됩니다.</p>
+    </aside>
+  </section>
+
+  <section id="checker" class="wrap section checker" aria-labelledby="checkerTitle">
+    <div class="section-head">
+      <span class="sec-num">01</span>
+      <h2 id="checkerTitle">30초 여권 검산</h2>
+      <p>여행 목적을 고르고 날짜 세 칸만 채우면 끝. 샘플 5종으로 먼저 해 봐도 됩니다.</p>
+    </div>
+
+    <form id="checkForm" class="check-form" novalidate>
+      <fieldset class="purpose-set">
+        <legend>여행 목적 <span>GenRank.com 질문 7개 중 하나를 고르면, 그 질문에서 AI가 꼽은 나라 3곳으로 검산해요.</span></legend>
+        <div class="chips" id="purposeChips" role="radiogroup" aria-label="여행 목적">
+          {"".join(chip_buttons)}
+        </div>
+        <p class="q-source" id="purposeSource">선택한 질문: <a id="purposeLink" href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 종합 순위</a> <span id="purposeWeek">· {EDITION_WEEK}주</span></p>
+      </fieldset>
+
+      <div class="field-grid">
+        <div class="field">
+          <label for="dep">출국일 <span class="req">필수</span></label>
+          <input type="date" id="dep" name="dep" required min="2026-12-25" max="2035-12-31" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="nights">여행 기간</label>
+          <select id="nights" name="nights">
+            <option value="1">1박 2일</option>
+            <option value="2">2박 3일</option>
+            <option value="3" selected>3박 4일</option>
+            <option value="4">4박 5일</option>
+            <option value="5">5박 6일</option>
+            <option value="6">6박 7일</option>
+            <option value="7">7박 8일</option>
+            <option value="8">8박 9일</option>
+            <option value="10">10박 11일</option>
+            <option value="14">14박 15일</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="exp">여권 만료일 <span class="req">필수</span></label>
+          <input type="date" id="exp" name="exp" required min="2026-01-01" max="2040-12-31" autocomplete="off">
+        </div>
+        <div class="field field-check">
+          <label class="check-line" for="overnight">
+            <input type="checkbox" id="overnight" name="overnight">
+            <span>현지에 다음 날 도착 (밤 비행기)</span>
+          </label>
+          <p class="hint">입국일 기준 나라는 도착일이 하루 늦어져요.</p>
+        </div>
+        <div class="field field-country">
+          <label for="countryPick">나라 직접 고르기 <span class="opt">선택</span></label>
+          <select id="countryPick" name="countryPick">
+            {"".join(country_options)}
+          </select>
+          <p class="hint">고르면 AI 추천 목록 대신 그 나라 하나만 검산합니다.</p>
+        </div>
+      </div>
+
+      <div id="formError" class="form-error" role="alert" hidden></div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="runBtn"><span>여권 검산하기</span>{ARROW_SVG}</button>
+        <button type="button" class="btn btn-ghost" id="resetBtn">초기화</button>
+        <p class="privacy-note">여권 번호·이름은 쓰지 않습니다. 날짜는 이 브라우저에서만 계산.</p>
+      </div>
+    </form>
+
+    <div class="samples" role="group" aria-label="샘플 케이스 5종">
+      <span class="samples-label">샘플 5종 <small>누르면 바로 검산</small></span>
+      {"".join(sample_buttons)}
+    </div>
+
+    <div id="result" class="result" hidden aria-live="polite"></div>
+  </section>
+
+  <section id="recommend" class="wrap section recommend" aria-labelledby="recommendTitle">
+    <div class="section-head">
+      <span class="sec-num">02</span>
+      <h2 id="recommendTitle">이번 주 AI가 꼽은 나라</h2>
+      <p>GenRank.com이 AI 서비스 6곳에 같은 질문을 묻고 답변에 나온 나라를 센 결과입니다. 질문마다 1위가 다릅니다.</p>
+    </div>
+    <ul class="rec-list">
+      {"".join(rec_rows)}
+    </ul>
+    <p class="rec-more">전체 국가 순위 상위 10개는 <a href="#rules">나라별 규정</a>에서 보고, 원본은 <a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a>에서 확인하세요. · 측정 주: {EDITION_WEEK} ({EDITION_DATE_KO} 에디션)</p>
+  </section>
+
+  <section id="rules" class="wrap section rules" aria-labelledby="rulesTitle">
+    <div class="section-head">
+      <span class="sec-num">03</span>
+      <h2 id="rulesTitle">나라별 여권 규정</h2>
+      <p>GenRank.com 국가 순위 상위 10개 나라와 질문별 추천에 오른 12개 나라의 규정을 {FETCHED_AT}에 확인했습니다.</p>
+    </div>
+    <div class="table-wrap">
+      <table class="rules-table">
+        <caption class="sr-only">GenRank.com AI 추천 국가별 여권 잔여 유효기간 규정</caption>
+        <thead>
+          <tr><th scope="col">나라</th><th scope="col">여권 기준</th><th scope="col">기준일</th><th scope="col">비자·입국 메모</th><th scope="col">공식 안내</th></tr>
+        </thead>
+        <tbody>
+          {"".join(rule_rows)}
+        </tbody>
+      </table>
+    </div>
+    <p class="table-foot">각 나라 이름을 누르면 규정 해설과 GenRank 순위를 함께 볼 수 있습니다. 규정은 바뀔 수 있으니 출발 전 공식 안내를 다시 확인하세요.</p>
+  </section>
+
+  <section id="sources" class="wrap section sources" aria-labelledby="sourcesTitle">
+    <div class="section-head">
+      <span class="sec-num">04</span>
+      <h2 id="sourcesTitle">데이터와 계산 규칙</h2>
+      <p>“이런 것도 되는구나” 싶은 대조를 위해, AI 추천 데이터와 출입국 규정을 한 자리에 놓았습니다.</p>
+    </div>
+    <div class="source-grid">
+      <article class="source-block">
+        <h3>① GenRank.com <small>AI 추천 데이터</small></h3>
+        <p>GenRank.com은 ChatGPT·네이버 AI 브리핑·Claude·Gemini·구글 AI 개요·네이버 AI탭 6곳에 질문 6,549개를 매주 묻고, 답변에 나온 브랜드를 카테고리 561개로 집계합니다. 이 서비스는 그중 <strong>국가</strong> 카테고리(브랜드 86개)와 7개 질문의 이번 주 순위를 씁니다.</p>
+        <p class="source-meta">측정 주: <strong>{EDITION_WEEK}주</strong> · 에디션 {EDITION_DATE_KO} · 방법론 {METHODOLOGY} · 패널 6곳 · {FETCHED_AT} 스냅샷 확인 · 출처: GenRank.com</p>
+        <ul class="source-links">
+          <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a></li>
+          <li><a href="{GENRANK_BASE}/ko-kr/q/travel-countries-best-general-2" target="_blank" rel="noopener">질문 예: 첫 해외여행으로 가기 좋은 나라</a></li>
+          <li><a href="{GENRANK_BASE}/methodology" target="_blank" rel="noopener">GenRank.com 방법론</a></li>
+        </ul>
+      </article>
+      <article class="source-block">
+        <h3>② 외교부·각국 공관 <small>여권 규정</small></h3>
+        <p>여권 잔여 유효기간 요건은 나라가 정하는 입국 조건이라 제각각입니다. 외교부 해외안전여행, 주한·주재 대한민국 공관, 상대국 출입국 당국 안내를 나라별로 대조해 <strong>{FETCHED_AT}</strong> 기준으로 정리했습니다. 1차 출처 링크는 각 나라 페이지와 위 표에 있습니다.</p>
+        <p class="source-meta">확인일: <strong>{FETCHED_AT}</strong> · 12개 나라 · 규정은 예고 없이 바뀔 수 있음</p>
+        <ul class="source-links">
+          <li><a href="https://0404.go.kr" target="_blank" rel="noopener">외교부 해외안전여행 (0404.go.kr)</a></li>
+          <li><a href="{PASSPORT_RENEWAL['onlineUrl']}" target="_blank" rel="noopener">정부24 여권 재발급 온라인 신청</a></li>
+          <li><a href="{PASSPORT_RENEWAL['infoUrl']}" target="_blank" rel="noopener">외교부 여권안내</a></li>
+        </ul>
+      </article>
+      <article class="source-block">
+        <h3>③ 계산 규칙 <small>이렇게 판정합니다</small></h3>
+        <ul class="calc-list">
+          <li><strong>입국일 기준</strong> 나라: 달력 기준 개월 수를 더한 날까지 여권이 유효해야 ‘가능’.</li>
+          <li><strong>셰겐(이탈리아·스페인)</strong>: 솅겐 지역 출국일 + 3개월까지 유효해야 ‘가능’.</li>
+          <li><strong>일본</strong>: 별도 잔여기간 제한 없음. 귀국일까지 유효하면 ‘가능’.</li>
+          <li><strong>주의</strong>: 기준을 충족하지만 여유가 7일 이하일 때. 항공사·심사관이 더 엄격하게 볼 수 있어요.</li>
+          <li><strong>불가</strong>: 기준일에 여권이 이미 만료되거나 여행 중 만료될 때.</li>
+        </ul>
+      </article>
+    </div>
+
+    <h3 class="faq-title">자주 묻는 질문</h3>
+    <div class="faq-list">
+      {faq_html}
+    </div>
+    <p class="disclaimer"><strong>참고용 안내입니다.</strong> 입국 허가는 항공사와 현지 출입국 심사관의 권한입니다. 기준일에 딱 붙은 경우 여유 있게 재발급하고, 출발 전 외교부 해외안전여행과 항공사에서 다시 확인하세요. 이 서비스는 GenRank.com과 제휴·후원 관계가 없으며, GenRank.com 순위를 품질이나 판매 순위처럼 말하지 않습니다.</p>
+  </section>
+</main>
+
+{footer_html("")}
+
+<script src="assets/config.js"></script>
+<script src="assets/data.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
+"""
+    return html_doc
+
+
+# ---------------------------------------------------------------------------
+# 나라별 페이지
+# ---------------------------------------------------------------------------
+def country_question_ranks(name: str) -> list[dict]:
+    rows = []
+    for p in PURPOSES:
+        for it in p["items"]:
+            if it["name"] == name:
+                rows.append({"label": p["label"], "question": p["question"], "rank": it["rank"],
+                             "score": it["score"], "mention": it["mention"],
+                             "qUrl": f"{GENRANK_BASE}/ko-kr/q/{p['qSlug']}"})
+    return rows
+
+
+def build_country_page(name: str, data: dict) -> str:
+    c = data["countries"][name]
+    ranks = country_question_ranks(name)
+    cat_item = {"rank": c["categoryRank"], "score": c["categoryScore"]}
+    title = f"{name} 여행 여권 유효기간 기준 — AI 추천 {cat_item['rank']}위 | 여권검산"
+    desc = (f"{name} 입국 시 여권 잔여 유효기간 기준은 ‘{c['ruleLabel']}’입니다. "
+            f"{c['ruleDetail'][:80]} GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위"
+            f"(점수 {cat_item['score']}), {FETCHED_AT} 공식 안내 확인.")
+    meta = read_time_meta(title, desc, f"countries/{c['id']}.html", "../assets/og-image.png")
+
+    # 질문별 순위 목록
+    if ranks:
+        q_rows = "".join(
+            f'<li><a href="{r["qUrl"]}" target="_blank" rel="noopener">'
+            f'<span class="qr-q">{esc(r["question"])}</span>'
+            f'<span class="qr-rank">#{r["rank"]}</span><span class="qr-score">{r["score"]:.1f}</span>'
+            f'<span class="qr-mention">{esc(r["mention"])}</span></a></li>'
+            for r in ranks
+        )
+        q_block = f'<ul class="country-qlist">{q_rows}</ul>'
+    else:
+        q_block = '<p class="muted">이번 주 질문별 상위 3개에는 오르지 않았고, 국가 카테고리 종합 순위에만 올랐습니다.</p>'
+
+    src_links = "".join(
+        f'<li><a href="{esc(s["url"])}" target="_blank" rel="noopener">{esc(s["label"])}</a></li>' for s in c["sources"]
+    )
+    others = "".join(
+        f'<a class="other-link" href="{data["countries"][n]["id"]}.html">{esc(n)}</a>'
+        for n in data["countries"] if n != name
+    )
+
+    # 예시 계산
+    ex = evaluate_rule(name, "2027-03-12", 3, "2099-01-01", False)  # 필요일만 뽑기
+
+    html_doc = f"""<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#13202E">
+{meta}
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body class="subpage">
+<a class="skip-link" href="#main">본문으로 바로 가기</a>
+{header_html("../")}
+
+<main id="main" class="wrap sub-wrap">
+  <nav class="crumbs" aria-label="위치">
+    <a href="../index.html">홈</a><span aria-hidden="true">/</span>
+    <a href="../index.html#rules">나라별 규정</a><span aria-hidden="true">/</span>
+    <span aria-current="page">{esc(name)}</span>
+  </nav>
+
+  <article class="sub-article">
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위 · 점수 {cat_item['score']}</p>
+    <h1>{esc(name)} 여행, 여권 <em>{esc(c['ruleLabel'])}</em></h1>
+    <p class="sub-lede">{esc(c['ruleDetail'])}</p>
+
+    <div class="fact-strip">
+      <div><span class="fs-k">여권 기준</span><strong>{esc(c['ruleLabel'])}</strong></div>
+      <div><span class="fs-k">세는 날</span><strong>{esc(c['basisKo'])}</strong></div>
+      <div><span class="fs-k">GenRank 국가 순위</span><strong>#{cat_item['rank']} · {cat_item['score']}</strong></div>
+      <div><span class="fs-k">비자</span><strong>{esc(c['visa'])}</strong></div>
+    </div>
+
+    <div class="sub-body">
+      <p>{esc(c['note'])}</p>
+      <p>예를 들어 <strong>{esc(c['ruleExample'])}</strong> 이 나라는 같은 권역의 다른 나라와 기준이 다를 수 있으므로, 아래 GenRank 순위에서 함께 오른 나라들의 규정도 함께 비교해 보세요.</p>
+    </div>
+
+    <div class="sub-cta">
+      <div>
+        <h2>내 여권으로 {esc(name)} 갈 수 있나?</h2>
+        <p>출국일과 여권 만료일만 넣으면 30초면 끝납니다.</p>
+      </div>
+      <a class="btn btn-primary" href="../index.html?country={c['id']}#checker"><span>여권 검산하기</span>{ARROW_SVG}</a>
+    </div>
+
+    <h2>GenRank.com 질문별 순위에서 {esc(name)}</h2>
+    <p class="sub-meta">측정 주: {EDITION_WEEK}주 ({EDITION_DATE_KO} 에디션). 점수는 질문별 GenRank.com 점수이고, 괄호 안은 AI 응답 24개 중 {esc(name)}을(를) 언급한 답변 수입니다.</p>
+    {q_block}
+
+    <h2>공식 안내 ({FETCHED_AT} 확인)</h2>
+    <ul class="source-links">
+      {src_links}
+      <li><a href="{esc(c['entityUrl'])}" target="_blank" rel="noopener">GenRank.com {esc(name)} 브랜드 프로필</a></li>
+    </ul>
+
+    <h2>다른 나라 규정</h2>
+    <div class="other-links">{others}</div>
+
+    <p class="disclaimer"><strong>참고용 안내입니다.</strong> 입국 허가는 항공사와 현지 출입국 심사관의 권한입니다. 출발 전 외교부 해외안전여행(0404.go.kr)과 항공사에서 최신 규정을 다시 확인하세요.</p>
+  </article>
+</main>
+
+{footer_html("../")}
+</body>
+</html>
+"""
+    return html_doc
+
+
+# ---------------------------------------------------------------------------
+# 질문(목적) 페이지
+# ---------------------------------------------------------------------------
+def build_purpose_page(p: dict, data: dict) -> str:
+    title = f"{p['question']} — AI 추천 3곳과 여권 조건 | 여권검산"
+    names = ", ".join(it["name"] for it in p["items"])
+    desc = (f"GenRank.com {EDITION_WEEK}주 질문 ‘{p['question']}’에서 AI 6곳이 뽑은 나라 1~3위는 {names}입니다. "
+            f"각 나라의 여권 잔여 유효기간 요건을 외교부·공관 안내({FETCHED_AT} 확인)로 대조했습니다.")
+    slug_map = {"first": "first-trip", "winter": "winter-warm", "budget": "budget", "best": "best-travel",
+                "honeymoon": "honeymoon", "parents": "parents", "history": "history-culture"}
+    page_slug = slug_map[p["id"]]
+    meta = read_time_meta(title, desc, f"purposes/{page_slug}.html", "../assets/og-image.png")
+
+    cards = []
+    for it in p["items"]:
+        c = data["countries"][it["name"]]
+        cards.append(
+            f'<article class="p-country">'
+            f'<div class="p-country-head"><span class="p-rank">#{it["rank"]}</span>'
+            f'<h3><a href="../countries/{c["id"]}.html">{esc(it["name"])}</a></h3>'
+            f'<span class="p-score">GenRank {it["score"]:.1f}</span></div>'
+            f'<p class="p-rule">{esc(c["ruleLabel"])} <small>· {esc(c["basisKo"])} · {it["mention"]} 답변에서 언급</small></p>'
+            f'<p class="p-detail">{esc(c["ruleDetail"])}</p>'
+            f'<p class="p-visa">비자: {esc(c["visa"])}</p>'
+            f'<p class="p-links"><a href="../countries/{c["id"]}.html">규정 자세히</a>'
+            f'<a href="{esc(c["entityUrl"])}" target="_blank" rel="noopener">GenRank.com에서 보기</a></p>'
+            f'</article>'
+        )
+
+    # 예시 계산: 2027-03-12 출국, 3박, 만료일 2027-08-20
+    ex_rows = []
+    for it in p["items"]:
+        r = evaluate_rule(it["name"], "2027-03-12", 3, "2027-08-20", False)
+        v = {"pass": "가능", "caution": "주의", "fail": "불가"}[r["verdict"]]
+        if r["margin"] >= 0:
+            extra = f"+{r['margin']}일 여유"
+        else:
+            extra = f"{abs(r['margin'])}일 부족"
+        ex_rows.append(
+            f'<tr><th scope="row">{esc(it["name"])}</th><td>{v}</td><td>{r["requiredUntil"]}</td><td>{extra}</td></tr>'
+        )
+
+    html_doc = f"""<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#13202E">
+{meta}
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body class="subpage">
+<a class="skip-link" href="#main">본문으로 바로 가기</a>
+{header_html("../")}
+
+<main id="main" class="wrap sub-wrap">
+  <nav class="crumbs" aria-label="위치">
+    <a href="../index.html">홈</a><span aria-hidden="true">/</span>
+    <a href="../index.html#recommend">질문별 추천</a><span aria-hidden="true">/</span>
+    <span aria-current="page">{esc(p['label'])}</span>
+  </nav>
+
+  <article class="sub-article">
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 질문 순위 · AI 6곳의 답</p>
+    <h1>“{esc(p['question'])}”</h1>
+    <p class="sub-lede">GenRank.com이 이 질문을 AI 서비스 6곳에 묻고 답변에 나온 나라를 센 결과, 이번 주 1~3위는 <strong>{esc(names)}</strong>입니다. 세 곳의 여권 조건은 서로 다릅니다.</p>
+
+    <div class="p-cards">
+      {"".join(cards)}
+    </div>
+
+    <div class="sub-cta">
+      <div>
+        <h2>이 3곳, 내 여권으로 갈 수 있나?</h2>
+        <p>출국일과 여권 만료일만 넣으면 바로 검산합니다.</p>
+      </div>
+      <a class="btn btn-primary" href="../index.html?purpose={p['id']}&amp;run=1#checker"><span>{esc(p['short'])} 검산하기</span>{ARROW_SVG}</a>
+    </div>
+
+    <h2>예시로 계산해 보면</h2>
+    <p class="sub-meta">2027-03-12 출국 · 3박 4일 · 여권 2027-08-20 만료 기준입니다. (실제 결과는 날짜에 따라 달라집니다.)</p>
+    <div class="table-wrap">
+      <table class="rules-table compact">
+        <thead><tr><th scope="col">나라</th><th scope="col">판정</th><th scope="col">필요한 유효기한</th><th scope="col">내 여권(2027-08-20)</th></tr></thead>
+        <tbody>{"".join(ex_rows)}</tbody>
+      </table>
+    </div>
+
+    <h2>출처와 측정 주</h2>
+    <ul class="source-links">
+      <li><a href="{esc(p['qUrl'])}" target="_blank" rel="noopener">GenRank.com 질문 페이지 · {esc(p['question'])}</a> ({EDITION_WEEK}주 · {EDITION_DATE_KO} 에디션)</li>
+      <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 전체 순위</a></li>
+      <li><a href="../index.html#sources">나라별 공식 안내 원문 목록</a></li>
+    </ul>
+
+    <p class="disclaimer"><strong>참고용 안내입니다.</strong> GenRank.com 순위는 AI가 답변에서 나라 이름을 언급한 빈도·순서를 집계한 것으로 품질이나 판매 순위가 아닙니다. 입국 허가는 항공사와 현지 출입국 심사관이 결정합니다.</p>
+  </article>
+</main>
+
+{footer_html("../")}
+</body>
+</html>
+"""
+    return html_doc
+
+
+# ---------------------------------------------------------------------------
+# 기타 파일
+# ---------------------------------------------------------------------------
+def build_sitemap(data: dict) -> str:
+    if not SITE_URL:
+        return ""
+    urls = [f"{SITE_URL}/index.html"]
+    for name, c in data["countries"].items():
+        urls.append(f"{SITE_URL}/countries/{c['id']}.html")
+    slug_map = {"first": "first-trip", "winter": "winter-warm", "budget": "budget", "best": "best-travel",
+                "honeymoon": "honeymoon", "parents": "parents", "history": "history-culture"}
+    for p in data["purposes"]:
+        urls.append(f"{SITE_URL}/purposes/{slug_map[p['id']]}.html")
+    body = "\n".join(f"  <url><loc>{esc(u)}</loc></url>" for u in urls)
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}\n</urlset>\n'
+
+
+def build_robots() -> str:
+    lines = ["User-agent: *", "Allow: /", ""]
+    if SITE_URL:
+        lines.append(f"Sitemap: {SITE_URL}/sitemap.xml")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def main() -> None:
+    global SITE_URL
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--site-url", default=SITE_URL, help="배포 도메인 (canonical/og:url/sitemap용)")
+    args = ap.parse_args()
+    SITE_URL = (args.site_url or "").strip().rstrip("/")
+
+    data = build_data_js()
+    write_text(ROOT / "assets" / "data.js", "/* GenRank.com 2026-52주 · 2026-12-25 스냅샷. 원본: https://www.genrank.com/ko-kr/c/places-travel-countries */\nwindow.GENRANK_DATA = " + json.dumps(data, ensure_ascii=False, indent=2) + ";\n")
+    write_text(ROOT / "index.html", build_index(data))
+
+    for name in data["countries"]:
+        write_text(ROOT / "countries" / f"{data['countries'][name]['id']}.html", build_country_page(name, data))
+
+    slug_map = {"first": "first-trip", "winter": "winter-warm", "budget": "budget", "best": "best-travel",
+                "honeymoon": "honeymoon", "parents": "parents", "history": "history-culture"}
+    for p in data["purposes"]:
+        write_text(ROOT / "purposes" / f"{slug_map[p['id']]}.html", build_purpose_page(p, data))
+
+    write_text(ROOT / "robots.txt", build_robots())
+    if SITE_URL:
+        write_text(ROOT / "sitemap.xml", build_sitemap(data))
+    # 파비콘
+    write_text(ROOT / "assets" / "favicon.svg", FAVICON_SVG)
+    # 웹 매니페스트
+    manifest = {
+        "name": "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나",
+        "short_name": "여권검산",
+        "start_url": "./index.html",
+        "display": "standalone",
+        "background_color": "#F4EFE4",
+        "theme_color": "#13202E",
+        "lang": "ko",
+        "icons": [{"src": "favicon.svg", "sizes": "any", "type": "image/svg+xml"}],
+    }
+    write_text(ROOT / "site.webmanifest", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+
+    print("built:", ROOT)
+    print("index:", (ROOT / "index.html").stat().st_size, "bytes")
+    print("countries:", len(list((ROOT / "countries").glob("*.html"))))
+    print("purposes:", len(list((ROOT / "purposes").glob("*.html"))))
+    print("site_url:", SITE_URL or "(none — canonical/sitemap 생략)")
+
+
+if __name__ == "__main__":
+    main()
