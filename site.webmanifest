@@ -1,0 +1,16 @@
+{
+  "name": "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나",
+  "short_name": "여권검산",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#F4EFE4",
+  "theme_color": "#13202E",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
