@@ -1,0 +1,14 @@
+# 비밀값·로컬 산출물 (저장소에 올리지 않음)
+.env
+.env.*
+*.key
+grk_*
+.netlify/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+.tmp/
+
+# 로그
+*.log
