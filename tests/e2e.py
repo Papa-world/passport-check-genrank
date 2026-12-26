@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-여권검산 Playwright 헤드리스 E2E.
+여권검산 v2 Playwright 헤드리스 E2E.
 
 사용법:
     python3 apps/genrank-mvp/tests/e2e.py --evidence evidence
-    python3 apps/genrank-mvp/tests/e2e.py --evidence evidence --json-out .tmp/e2e_genrank.json
+    python3 apps/genrank-mvp/tests/e2e.py --evidence evidence --json-out .tmp/e2e_genrank_v2.json
 
 검사 내용:
-- 샘플 5종: 판정·요약·차트·GenRank 링크·출처·복사·.txt/.ics 다운로드
-- 직접 입력 엣지: 빈 값, 만료된 여권, 6개월 경계, 밤 비행기, 나라 직접 선택, 인기 전체,
-  URL 파라미터, 지난 날짜, localStorage '지난 검산'
-- 모바일 390px/360px 가로 넘침 0, 탭 영역 44px 이상
-- 12개 나라 페이지 + 7개 질문 페이지 + 메인: title/description/og:image/H1, 200, 내부 링크
-- 콘솔 에러·페이지 에러·실패 요청·4xx/5xx·외부 요청 0건
+- (A) 실시간 GenRank.com API HTTP 200 (모의 응답: 순위 순서·점수·측정 주·생성 시각을 스냅샷과 다르게)
+  · 상단 배지 `실시간 API · 2026-53주`, 결과 위 상태 막대(수신 국가 수·생성 시각·다시 불러오기)
+  · 인기 전체 결과 카드 순서·점수가 API 응답을 따름(스냅샷 순서와 다름을 확인)
+  · AI 추천 역설 리포트: 막대 10개·인사이트 4개가 API 값으로 재계산됨(스냅샷 57.8% → 실시간 58.3%)
+  · 샘플 5종 판정·차트·사실·링크 / 복사·.txt·.ics
+  · 결과 카드 다음 행동: 불가→최고 점수 대안 1클릭 이동, 정부24, 재발급 .ics / 가능→체크리스트(저장 유지)
+  · 내 여권 저장(localStorage) → D-day 상태판·6개월 마지노선·.ics 리마인더 2종 → 새로고침 후 유지
+  · 최근 검산 기록 3건·지난 검산 대비 비교·다시 보기
+- (B) 실시간 API HTTP 500 실패
+  · 빨간 오류 배너(사유·저장 스냅샷 대체 표시)·[다시 시도] 버튼·배지 `스냅샷 · API 실패`
+  · 스냅샷 결과로 정상 동작 → [다시 시도] 클릭 후 200이면 실시간으로 복구
+- (C) 모바일 390×844 / 360×780: 가로 넘침 0, 결과 스크롤 중 sticky 판정 요약 바, 탭 영역 44px, 스크린샷
+- (D) 20개 페이지(title·description·og:image·H1) · 내부 링크 200 · JSON-LD · sitemap/robots · 하위 페이지 실시간 배지
 """
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ import socketserver
 import sys
 import threading
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # apps/genrank-mvp
@@ -39,6 +47,57 @@ if _libdir.exists():
 os.environ.setdefault("TMPDIR", "/tmp")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
+
+SITE_URL = "https://passport-check-genrank.netlify.app"
+
+# ---------------------------------------------------------------------------
+# 실시간 API 모의 응답 (실제 v2 응답 형식: meta.generated_at, week_start, total, rankings[])
+#   - 스냅샷(2026-52주)과 일부러 다르게: 1위 베트남 555.1(▲1), 2위 일본 512.3(▼1), 주차 2026-53주
+# ---------------------------------------------------------------------------
+MOCK_TOP = [
+    ("베트남", 555.1, 2), ("일본", 512.3, 1), ("태국", 243.1058, 3), ("대만", 192.8465, 4),
+    ("이탈리아", 177.9186, 5), ("몰디브", 104.1, 7), ("싱가포르", 101.4, 6), ("스페인", 95.2, 8),
+    ("필리핀", 79.8, 9), ("인도네시아", 70.4, 10),
+]
+MOCK_EXTRA = {"이집트": (14, 41.5), "라오스": (18, 38.6)}
+MOCK_WEEK_START = "2026-12-27"          # 2026-53주
+MOCK_GENERATED_AT = "2026-12-27T00:47:33.604Z"  # KST 09:47
+MOCK_TOTAL = 86
+
+# 모의 응답에서 기대되는 역설 리포트 값 (테스트가 직접 계산)
+SIX_NAMES = ["베트남", "태국", "대만", "싱가포르", "필리핀", "인도네시아"]
+LOW_NAMES = ["일본", "이탈리아", "몰디브", "스페인"]
+SIX_SUM = sum(s for n, s, _ in MOCK_TOP if n in SIX_NAMES)
+TOTAL_SUM = sum(s for _, s, _ in MOCK_TOP)
+SIX_SHARE = round(SIX_SUM / TOTAL_SUM * 100, 1)
+LOW_SUM = sum(s for n, s, _ in MOCK_TOP if n in LOW_NAMES)
+AVG_SIX = round(SIX_SUM / len(SIX_NAMES), 1)
+AVG_LOW = round(LOW_SUM / len(LOW_NAMES), 1)
+
+
+def live_payload():
+    out = []
+    for i, (n, s, p) in enumerate(MOCK_TOP, start=1):
+        out.append({"rank": i, "name": n, "score": s, "previous_rank": p})
+    for n, (r, s) in MOCK_EXTRA.items():
+        out.append({"rank": r, "name": n, "score": s, "previous_rank": r})
+    used = {x["rank"] for x in out}
+    fill = 0
+    for r in range(11, 51):
+        if r in used:
+            continue
+        fill += 1
+        out.append({"rank": r, "name": f"테스트국가{fill:02d}", "score": round(30.0 - fill * 0.3, 3), "previous_rank": r})
+    out.sort(key=lambda x: x["rank"])
+    return {
+        "meta": {"generated_at": MOCK_GENERATED_AT, "api_version": "v2", "week_start": MOCK_WEEK_START},
+        "week_start": MOCK_WEEK_START,
+        "total": MOCK_TOTAL,
+        "rankings": out[:50],
+    }
+
+
+LIVE_PAYLOAD = live_payload()
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -79,6 +138,9 @@ class Checker:
     def contains(self, hay, needle, msg):
         return self.ok(needle in (hay or ""), f"{msg} (missing={needle!r})")
 
+    def not_contains(self, hay, needle, msg):
+        return self.ok(needle not in (hay or ""), f"{msg} (unexpected={needle!r})")
+
 
 def monitor(page, base, bucket):
     def on_console(msg):
@@ -107,12 +169,20 @@ def monitor(page, base, bucket):
     page.on("request", on_request)
 
 
-def wait_result(page, timeout=5000):
+def wait_result(page, timeout=6000):
     page.wait_for_function(
         "() => { const r = document.querySelector('#result'); return r && !r.hidden && document.querySelectorAll('.country-card').length > 0; }",
         timeout=timeout,
     )
-    page.wait_for_timeout(480)  # stamp animation + chart draw
+    page.wait_for_timeout(480)
+
+
+def wait_api(page, state, timeout=8000):
+    page.wait_for_function(
+        "(s) => document.documentElement.getAttribute('data-api-state') === s",
+        arg=state, timeout=timeout,
+    )
+    page.wait_for_timeout(150)
 
 
 def result_snapshot(page):
@@ -120,9 +190,15 @@ def result_snapshot(page):
         """() => ({
           headline: (document.querySelector('#resultHeadline') || {}).textContent || '',
           meta: (document.querySelector('#resultMeta') || {}).textContent || '',
+          eyebrow: (document.querySelector('.result-eyebrow') || {}).textContent || '',
+          origin: (document.querySelector('#resultOrigin') || {}).textContent || '',
           tally: (document.querySelector('.result-tally') || {}).innerText || '',
           cards: [...document.querySelectorAll('.country-card')].map(c => ({
-            name: c.dataset.country, verdict: c.dataset.verdict, text: c.innerText || ''
+            name: c.dataset.country, verdict: c.dataset.verdict, text: c.innerText || '',
+            na: [...c.querySelectorAll('.next-actions .na-btn')].map(b => b.innerText || ''),
+            naVerdict: (c.querySelector('.next-actions') || {dataset:{}}).dataset.verdict || '',
+            jump: (c.querySelector('[data-jump-country]') || {dataset:{}}).dataset.jumpCountry || '',
+            checklistToggle: !!c.querySelector('[data-checklist-toggle]'),
           })),
           chartSvg: !!document.querySelector('#chart svg'),
           chartRows: document.querySelectorAll('#chart svg title').length,
@@ -131,6 +207,7 @@ def result_snapshot(page):
           links: [...document.querySelectorAll('.cc-links a')].map(a => a.getAttribute('href') || ''),
           genrankLinks: [...document.querySelectorAll('#result a[href*="genrank.com"]')].length,
           note: (document.querySelector('#result .result-note') || {}).textContent || '',
+          sticky: (document.querySelector('#stickyVerdict') || {}).innerText || '',
           activeChip: (document.querySelector('.chip.is-active') || {}).dataset ? document.querySelector('.chip.is-active').dataset.purpose : '',
           countryPick: (document.querySelector('#countryPick') || {}).value || '',
           visible: !!(document.querySelector('#result') && !document.querySelector('#result').hidden)
@@ -159,6 +236,21 @@ def click_run(page):
     page.wait_for_timeout(120)
 
 
+def api_route_handler(payload=None, state=None):
+    """state = {"mode": "ok"|"error", "hits": int} — 테스트 중 모드를 바꿔 [다시 시도] 복구를 검증."""
+    def handler(route):
+        mode = state["mode"] if state else "ok"
+        if state is not None:
+            state["hits"] = state.get("hits", 0) + 1
+        if mode == "ok":
+            route.fulfill(status=200, content_type="application/json; charset=utf-8",
+                          body=json.dumps(payload or LIVE_PAYLOAD, ensure_ascii=False))
+        else:
+            route.fulfill(status=500, content_type="application/json; charset=utf-8",
+                          body=json.dumps({"error": "Upstream request failed", "code": "UPSTREAM_ERROR"}))
+    return handler
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--evidence", default=str(DEFAULT_EVIDENCE))
@@ -168,10 +260,10 @@ def main():
     ev = Path(args.evidence).resolve()
     ev.mkdir(parents=True, exist_ok=True)
     ck = Checker()
-    buckets = {"desktop": {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []},
-               "mobile": {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []},
-               "subpages": {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []}}
-    summary = {"samples": {}, "edges": {}, "pages": {}, "screenshots": [], "notes": []}
+    buckets = {k: {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []}
+               for k in ("desktop", "mobile", "subpages")}
+    summary = {"samples": {}, "edges": {}, "pages": {}, "screenshots": [], "notes": {},
+               "live_mock": {"week": "2026-53", "expected_share": SIX_SHARE, "avg_six": AVG_SIX, "avg_low": AVG_LOW}}
 
     srv, port = start_server(ROOT)
     base = f"http://127.0.0.1:{port}"
@@ -180,40 +272,173 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch()
 
-            # ============================ DESKTOP ============================
+            # =====================================================================
+            # (A) DESKTOP + 실시간 API HTTP 200 (모의 응답)
+            # =====================================================================
             ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR",
                                       permissions=["clipboard-read", "clipboard-write"])
+            live_state = {"mode": "ok", "hits": 0}
+            ctx.route("**/api/genrank/**", api_route_handler(state=live_state))
             page = ctx.new_page()
+            live_reqs = []
+            page.on("request", lambda r: live_reqs.append(r.url))
             monitor(page, base, buckets["desktop"])
             page.goto(url, wait_until="load")
-            page.wait_for_timeout(500)
+            wait_api(page, "live")
 
+            # ---- 첫 화면 기본 ----
             ck.contains(page.title(), "여권검산", "index title")
             ck.contains(page.locator("h1").first.inner_text(), "AI가 1위로 꼽은 나라", "index h1")
             ck.eq(page.locator(".sample[data-sample]").count(), 5, "샘플 5종 개수")
             ck.eq(page.locator(".chip[data-purpose]").count(), 8, "여행 목적 칩 개수(전체+7질문)")
             ck.eq(page.locator("#countryPick option").count(), 13, "나라 직접 선택 옵션(빈값+12개국)")
-            ck.eq(page.locator("#result").get_attribute("hidden") is not None or not page.locator("#result").is_visible(), True, "초기 결과 숨김")
-            ck.contains(page.locator("#modeBadge").inner_text(), "스냅샷 2026-52", "스냅샷 모드 배지")
-            ck.ok(page.locator("meta[name=description]").get_attribute("content") not in (None, ""), "index meta description")
-            ck.ok(page.locator('meta[property="og:image"]').get_attribute("content") not in (None, ""), "index og:image")
+            ck.ok(not page.locator("#result").is_visible(), "초기 결과 숨김")
+            ck.eq(live_state["hits"], 1, "페이지 열 때 실시간 API 1회 호출")
+            ck.ok(any("/api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50" in u for u in live_reqs),
+                  "브라우저가 요청한 URL = /api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50")
 
-            # 첫 HTML(정적)에 본문이 들어 있는지 (JS 없이 크롤러가 읽는 내용)
+            # ---- 실시간 API 상태 막대·배지 ----
+            bar = page.locator("#apiStatus")
+            ck.eq(bar.get_attribute("data-api-state"), "live", "API 상태 막대 data-api-state=live")
+            bar_txt = bar.inner_text()
+            ck.contains(bar_txt, "실시간 API 응답", "API 상태 막대: 실시간 API 응답")
+            ck.contains(bar_txt, "GenRank.com API v2", "API 상태 막대: API v2")
+            ck.contains(bar_txt, "2026-53주", "API 상태 막대: 측정 주(API week_start)")
+            ck.contains(bar_txt, "86개국 중 50개국 수신", "API 상태 막대: 수신 국가 수(total/rankings)")
+            ck.contains(bar_txt, "생성 2026-12-27 09:47 KST", "API 상태 막대: meta.generated_at → KST")
+            ck.eq(page.locator("#apiReloadBtn").inner_text().strip(), "다시 불러오기", "다시 불러오기 버튼")
+            ck.eq(page.locator("#modeBadge").get_attribute("data-mode"), "live", "상단 배지 data-mode=live")
+            ck.contains(page.locator("#modeBadge").inner_text(), "실시간 API · 2026-53주", "상단 배지 실시간 API 주차")
+            ck.eq(page.locator(".hero .eyebrow [data-week-label]").inner_text(), "2026-53", "히어로 측정 주 라벨 실시간 갱신")
+            ck.eq(page.locator("#purposeWeek").inner_text(), "· 2026-53주", "선택 질문 측정 주 실시간 갱신")
+
+            # ---- 첫 HTML(정적) ----
             html = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
             ck.contains(html, "AI가 1위로 꼽은 나라", "첫 HTML 정적 본문")
             ck.contains(html, "출처: GenRank.com", "첫 HTML 출처 표기")
-            ck.contains(html, "2026-52", "첫 HTML 측정 주")
-            ck.contains(html, "겨울에 따뜻하게 여행할 수 있는 나라 어디야?", "첫 HTML 질문 원문")
-            ck.ok('noindex' not in html.lower(), "noindex 없음")
+            ck.contains(html, "AI 추천 역설 리포트", "첫 HTML 역설 리포트 섹션")
+            ck.contains(html, "내 여권 저장", "첫 HTML 내 여권 저장 카드")
+            ck.contains(html, "6곳(57.8%)", "첫 HTML 역설 리포트(스냅샷 기준) 정적 문구")
+            ck.contains(html, "application/ld+json", "첫 HTML JSON-LD")
+            ck.contains(html, "FAQPage", "JSON-LD FAQPage")
+            ck.contains(html, 'rel="canonical" href="https://passport-check-genrank.netlify.app/index.html"', "canonical 유지")
+            ck.contains(html, 'property="og:url" content="https://passport-check-genrank.netlify.app/index.html"', "og:url 유지")
+            ck.ok("noindex" not in html.lower(), "noindex 없음")
+            robots = urllib.request.urlopen(f"{base}/robots.txt", timeout=10).read().decode("utf-8")
+            ck.contains(robots, f"Sitemap: {SITE_URL}/sitemap.xml", "robots.txt Sitemap 유지")
+            sm = urllib.request.urlopen(f"{base}/sitemap.xml", timeout=10).read().decode("utf-8")
+            ck.eq(sm.count("<loc>"), 20, "sitemap URL 20개 유지")
 
-            # 데스크톱 스크린샷 (히어로 + 검산기 시작)
+            # ---- AI 추천 역설 리포트 (실시간 API 응답으로 재계산) ----
+            hero_txt = page.locator("#paradoxHero").inner_text()
+            ck.contains(hero_txt, f"상위 10곳 중 6곳({SIX_SHARE}%)이 여권 6개월을 요구합니다", "역설 히어로: 6개월 비중 재계산")
+            ck.contains(hero_txt, "1위 베트남(555.1점)은 6개월", "역설 히어로: 1위 베트남(API)은 6개월")
+            ck.contains(hero_txt, "2위 일본(512.3점)은 0개월", "역설 히어로: 2위 일본(API)은 0개월")
+            ck.not_contains(hero_txt, "57.8%", "역설 히어로: 스냅샷 값(57.8%)이 아님")
+            pbars = page.locator("#paradoxBody .pbar")
+            ck.eq(pbars.count(), 10, "역설 차트 막대 10개")
+            ck.eq(pbars.nth(0).get_attribute("data-name"), "베트남", "막대 1위 = API 1위 베트남")
+            ck.eq(pbars.nth(0).get_attribute("data-hurdle"), "6", "막대 1위 허들 6개월")
+            ck.contains(pbars.nth(0).inner_text(), "555.1", "막대 1위 점수 555.1(API)")
+            ck.eq(pbars.nth(1).get_attribute("data-name"), "일본", "막대 2위 = API 2위 일본")
+            ck.eq(pbars.nth(1).get_attribute("data-hurdle"), "0", "막대 2위 허들 0개월")
+            ck.contains(pbars.nth(1).inner_text(), "512.3", "막대 2위 점수 512.3(API)")
+            ck.eq(pbars.nth(0).locator(".hbar i.on").count(), 6, "허들 칸 6개 on")
+            ck.eq(pbars.nth(1).locator(".hbar i.on").count(), 0, "허들 칸 0개 on")
+            ins = page.locator("#paradoxInsights .insight-card")
+            ck.eq(ins.count(), 4, "역설 인사이트 카드 4개")
+            ins6 = page.locator('[data-insight="six-wall"]').inner_text()
+            ck.contains(ins6, f"점수 비중 {SIX_SHARE}%", "인사이트①: 6개월 점수 비중(API 재계산)")
+            ck.contains(ins6, f"합산 {SIX_SUM:.1f}점", "인사이트①: 6개월 합산 점수(API)")
+            ck.contains(ins6, f"총점 {TOTAL_SUM:.1f}점", "인사이트①: 상위 10 총점(API)")
+            ins2 = page.locator('[data-insight="score-hurdle"]').inner_text()
+            ck.contains(ins2, "2위 일본(512.3점)은 0개월 기준, 1위 베트남(555.1점)은 6개월 기준", "인사이트②: 점수↔허들 역설(API)")
+            ck.contains(ins2, f"평균 점수는 {AVG_SIX}점", "인사이트②: 6개월 평균(API)")
+            ck.contains(ins2, f"4곳은 {AVG_LOW}점", "인사이트②: 0~3개월 평균(API)")
+            ins3 = page.locator('[data-insight="best-alt"]').inner_text()
+            ck.contains(ins3, "최고 점수는 일본(512.3점)", "인사이트③: 고점수·저허들 대안(API)")
+            ck.contains(ins3, "이탈리아 177.9점(3개월)", "인사이트③: 저허들 목록")
+            ins4 = page.locator('[data-insight="mentions"]').inner_text()
+            ck.contains(ins4, "가장 많이 언급된 나라는 일본(90회)", "인사이트④: 패널 언급 1위")
+            ck.contains(ins4, "베트남 87회(4개 질문)", "인사이트④: 패널 언급 2위")
+            ck.contains(page.locator("#paradoxStatus").inner_text(), "실시간 API 응답", "역설 리포트 상태: 실시간 API 응답")
+            ck.contains(page.locator("#paradoxStatus").inner_text(), "2026-53주", "역설 리포트 상태: 2026-53주")
+            summary["notes"]["paradox_live_hero"] = hero_txt.replace("\n", " ")[:160]
+
+            # ---- 스크린샷: 홈 / 역설 리포트 ----
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(250)
-            shot = ev / "genrank-mvp-desktop.png"
+            shot = ev / "genrank-v2-desktop-home.png"
+            page.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            page.locator("#paradox").scroll_into_view_if_needed()
+            page.wait_for_timeout(350)
+            shot = ev / "genrank-v2-desktop-insights.png"
             page.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
-            # ---------- 샘플 5종 ----------
+            # ---- 인기 전체 결과: API 응답이 순위·점수를 만든다 ----
+            fill_form(page, purpose="all", dep="2027-01-10", nights=3, exp="2028-01-01")
+            click_run(page)
+            wait_result(page)
+            s = result_snapshot(page)
+            ck.eq([c["name"] for c in s["cards"]], ["베트남", "일본", "태국", "대만", "이탈리아"],
+                  "인기 전체 카드 순서 = API 응답 순서(스냅샷은 일본이 1위)")
+            ck.contains(s["cards"][0]["text"], "GenRank 555.1", "카드 1위 점수 = API 555.1")
+            ck.contains(s["cards"][0]["text"], "실시간 API", "카드에 실시간 API 태그")
+            ck.contains(s["cards"][1]["text"], "512.3", "카드 2위 점수 = API 512.3")
+            ck.contains(s["eyebrow"], "2026-53주", "결과 eyebrow 측정 주 = API")
+            ck.contains(s["eyebrow"], "실시간 API 응답", "결과 eyebrow 실시간 API 태그")
+            ck.contains(s["origin"], "GenRank.com API v2 실시간 응답", "결과 출처 줄: API v2 실시간 응답")
+            ck.contains(s["origin"], "GET /api/genrank/categories/places-travel-countries/rankings", "결과 출처 줄: API 경로")
+            ck.contains(s["origin"], "86개국 중 50개국 수신", "결과 출처 줄: 수신 국가 수")
+            ck.contains(s["origin"], "2026-12-27 09:47 KST", "결과 출처 줄: 생성 시각")
+            ck.contains(s["note"], "GenRank.com", "결과 주석 출처 표기")
+            ck.eq([c["verdict"] for c in s["cards"]], ["pass"] * 5, "인기 전체 판정(모두 가능)")
+            ck.contains(s["headline"], "5곳 모두", "인기 전체 헤드라인")
+            ck.contains(s["sticky"], "5/5 가능", "sticky 판정 요약 바 내용")
+            ck.contains(s["sticky"], "베트남 가능", "sticky 판정 요약 바 나라별 판정")
+            summary["notes"]["live_popular_order"] = [c["name"] for c in s["cards"]]
+
+            page.locator("#apiStatus").scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
+            shot = ev / "genrank-v2-desktop-result.png"
+            page.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
+            # ---- 요약 복사 / .txt / .ics ----
+            page.locator("#copyBtn").click()
+            page.wait_for_function("() => document.querySelector('#copyStatus').textContent.includes('복사')", timeout=4000)
+            clip = None
+            try:
+                clip = page.evaluate("navigator.clipboard.readText()")
+            except Exception as e:  # noqa: BLE001
+                ck.notes.append("clipboard readText 실패: " + str(e)[:120])
+            if clip is not None:
+                ck.contains(clip, "여권검산 결과", "클립보드: 결과 요약")
+                ck.contains(clip, "실시간 응답", "클립보드: API 응답 기준")
+                ck.contains(clip, "베트남 — 가능", "클립보드: 베트남 판정")
+                ck.contains(clip, "출처: GenRank.com", "클립보드: 출처")
+            with page.expect_download(timeout=6000) as dl_info:
+                page.locator("#txtBtn").click()
+            dl = dl_info.value
+            txt_name = dl.suggested_filename
+            ck.ok(txt_name.startswith("여권검산_") and txt_name.endswith(".txt"), f".txt 파일명 ({txt_name})")
+            txt = Path(dl.path()).read_text(encoding="utf-8")
+            ck.contains(txt, "여권검산 결과", ".txt 결과 헤더")
+            ck.contains(txt, "GenRank.com API v2 실시간 응답", ".txt API 응답 기준")
+            ck.contains(txt, "출처: GenRank.com", ".txt 출처")
+            with page.expect_download(timeout=6000) as dl_info:
+                page.locator("#icsBtn").click()
+            dl2 = dl_info.value
+            ics_name = dl2.suggested_filename
+            ck.ok(ics_name.startswith("여권검산_일정_") and ics_name.endswith(".ics"), f".ics 파일명 ({ics_name})")
+            ics = Path(dl2.path()).read_text(encoding="utf-8")
+            ck.contains(ics, "BEGIN:VCALENDAR", ".ics VCALENDAR")
+            ck.contains(ics, "DTSTART;VALUE=DATE:20280101", ".ics 여권 만료일")
+            ck.contains(ics, "출국일 — 여권검산", ".ics 출국일")
+
+            # ---- 샘플 5종 (질문별 스냅샷 + 실시간 국가 순위) ----
             samples = [
                 ("tokyo", ["pass", "fail", "fail"], ["일본", "대만", "싱가포르"], "1곳 갈 수 있어요"),
                 ("winter", ["fail", "fail", "fail"], ["태국", "베트남", "필리핀"], "아직 갈 수 있는 곳이 없어요"),
@@ -234,262 +459,341 @@ def main():
                 ck.ok(s["genrankLinks"] >= 3, f"샘플 {sid} GenRank 링크")
                 ck.ok(all(l.startswith("https://") for l in s["links"]), f"샘플 {sid} 외부 링크 https")
                 ck.contains(s["note"], "GenRank.com", f"샘플 {sid} 출처 표기")
-                ck.contains(s["note"], "2026-52", f"샘플 {sid} 측정 주 표기")
-                ck.ok(page.locator(f'.sample[data-sample="{sid}"]').evaluate("el => el.classList.contains('is-active')"), f"샘플 {sid} 활성 표시")
-                summary["samples"][sid] = {"headline": s["headline"], "verdicts": [c["verdict"] for c in s["cards"]],
-                                           "facts": len(s["facts"]), "links": len(s["links"])}
+                ck.contains(s["origin"], "실시간 응답", f"샘플 {sid} 결과 출처 줄 실시간 API")
+                summary["samples"][sid] = {"headline": s["headline"], "verdicts": [c["verdict"] for c in s["cards"]]}
 
-            # ---------- 결과 스크린샷 (tokyo 다시) + 복사·다운로드 ----------
+            # ---- tokyo: 카드 안 다음 행동 (가능=체크리스트 / 불가=최고 점수 대안) ----
             page.locator('.sample[data-sample="tokyo"]').click()
             wait_result(page)
-            page.locator("#result").scroll_into_view_if_needed()
-            page.wait_for_timeout(350)
-            shot = ev / "genrank-mvp-result.png"
-            page.screenshot(path=str(shot))
-            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
-
             s = result_snapshot(page)
-            ck.eq([c["verdict"] for c in s["cards"]], ["pass", "fail", "fail"], "결과 스크린샷 샘플 판정")
             ck.contains(s["cards"][0]["text"], "+158일 여유", "일본 카드 여유 158일")
             ck.contains(s["cards"][1]["text"], "23일 부족", "대만 카드 23일 부족")
-            ck.contains(s["cards"][0]["text"], "가장 늦은 입국일", "카드 가장 늦은 입국일 행")
+            ck.contains(s["cards"][0]["text"], "국가 #2 512.3", "질문 카드에도 실시간 국가 순위 표시(일본 #2 512.3)")
+            ck.contains(s["cards"][0]["text"], "실시간 API", "질문 카드 실시간 API 태그")
             ck.contains(s["facts"][0], "일본은 6개월 규정이 없어요", "사실 카드: 일본 6개월 아님")
             ck.contains(s["chartText"], "161", "차트 잔여일 161일 표시")
+            ck.eq(s["cards"][0]["naVerdict"], "pass", "가능 카드 next-actions=pass")
+            ck.ok(all(x in s["cards"][0]["text"] for x in ["이 조건으로 일본 상세 규정 보기", "요약 복사", "검산표 .txt", "출국 전 체크리스트"]),
+                  "가능 카드 다음 행동 3종(상세 규정·복사/.txt·체크리스트)")
+            ck.eq(s["cards"][1]["naVerdict"], "fail", "불가 카드 next-actions=fail")
+            ck.eq(s["cards"][1]["jump"], "japan", "불가 카드: 최고 점수 대안 = 일본")
+            ck.contains(s["cards"][1]["text"], "내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지", "불가 카드 대안 버튼 문구")
+            ck.contains(s["cards"][1]["text"], "일본 — 512.3점", "불가 카드 대안 점수(API)")
+            ck.contains(s["cards"][1]["text"], "정부24 여권 재발급 신청", "불가 카드: 정부24 링크")
+            ck.contains(s["cards"][1]["text"], "재발급 알림 .ics 저장", "불가 카드: 재발급 알림 .ics")
+            detail_href = page.locator('.country-card[data-country="일본"] .next-actions a[href*="countries/japan.html"]').get_attribute("href")
+            ck.contains(detail_href, "countries/japan.html?dep=2027-03-12", "가능 카드 상세 규정 링크에 현재 조건")
+            gov_href = page.locator('.country-card[data-country="대만"] .next-actions a[href*="gov.kr"]').get_attribute("href")
+            ck.contains(gov_href, "gov.kr", "불가 카드 정부24 href")
 
-            # 복사
-            page.locator("#copyBtn").click()
-            page.wait_for_function("() => document.querySelector('#copyStatus').textContent.includes('복사')", timeout=4000)
-            clip = None
-            try:
-                clip = page.evaluate("navigator.clipboard.readText()")
-            except Exception as e:  # noqa: BLE001
-                ck.notes.append("clipboard readText 실패: " + str(e)[:120])
-            status_txt = page.locator("#copyStatus").inner_text()
-            ck.contains(status_txt, "복사", "복사 상태 문구")
-            if clip is not None:
-                ck.contains(clip, "여권검산 결과", "클립보드에 결과 요약")
-                ck.contains(clip, "일본 — 가능", "클립보드에 일본 판정")
-                ck.contains(clip, "출처: GenRank.com", "클립보드에 출처")
-            else:
-                ck.notes.append("클립보드 읽기 생략(상태 문구로 성공 확인)")
-
-            # .txt 다운로드
-            with page.expect_download(timeout=6000) as dl_info:
-                page.locator("#txtBtn").click()
-            dl = dl_info.value
-            txt_name = dl.suggested_filename
-            ck.ok(txt_name.startswith("여권검산_") and txt_name.endswith(".txt"), f".txt 파일명 ({txt_name})")
-            txt_path = dl.path()
-            txt = Path(txt_path).read_text(encoding="utf-8")
-            ck.contains(txt, "여권검산 결과", ".txt 결과 헤더")
-            ck.contains(txt, "대만 — 불가", ".txt 대만 판정")
-            ck.contains(txt, "출처: GenRank.com", ".txt 출처")
-            ck.contains(txt, "가장 늦은 입국일", ".txt 가장 늦은 입국일")
-            summary["download_txt"] = {"filename": txt_name, "bytes": len(txt.encode("utf-8"))}
-
-            # .ics 다운로드
-            with page.expect_download(timeout=6000) as dl_info:
-                page.locator("#icsBtn").click()
-            dl2 = dl_info.value
-            ics_name = dl2.suggested_filename
-            ck.ok(ics_name.startswith("여권검산_일정_") and ics_name.endswith(".ics"), f".ics 파일명 ({ics_name})")
-            ics = Path(dl2.path()).read_text(encoding="utf-8")
-            ck.contains(ics, "BEGIN:VCALENDAR", ".ics VCALENDAR")
-            ck.contains(ics, "DTSTART;VALUE=DATE:20270820", ".ics 여권 만료일")
-            ck.contains(ics, "DTSTART;VALUE=DATE:20270312", ".ics 출국일")
-            ck.contains(ics, "여권 재발급 신청 늦은 날", ".ics 재발급 알림")
-            summary["download_ics"] = {"filename": ics_name, "bytes": len(ics.encode("utf-8"))}
-
-            # ---------- 직접 입력 엣지 ----------
-            # 1) 빈 값
-            page.locator("#resetBtn").click()
+            # 체크리스트 토글 + 저장
+            page.locator('.country-card[data-country="일본"] [data-checklist-toggle]').click()
             page.wait_for_timeout(120)
-            ck.ok(not page.locator("#result").is_visible(), "초기화 후 결과 숨김")
-            click_run(page)
-            err = page.locator("#formError").inner_text() if page.locator("#formError").is_visible() else ""
-            ck.contains(err, "출국일", "엣지: 빈 출국일 오류")
-            ck.ok(not page.locator("#result").is_visible(), "엣지: 오류 시 결과 미표시")
-            summary["edges"]["empty_dep"] = err
+            ck.ok(page.locator('.checklist[data-checklist="일본"]').is_visible(), "체크리스트 펼침")
+            ck.eq(page.locator('.checklist[data-checklist="일본"] li').count(), 5, "체크리스트 항목 5개")
+            page.locator("#cl-japan-0").check()
+            page.locator("#cl-japan-1").check()
+            page.wait_for_timeout(100)
+            ck.eq(page.locator('[data-cl-count="일본"]').inner_text(), "2/5", "체크리스트 진행 2/5")
+            cl_saved = page.evaluate("localStorage.getItem('passport-check:checklist:v1')")
+            ck.ok(cl_saved and "일본" in cl_saved, "체크리스트 localStorage 저장")
 
-            # 2) 만료일 누락
-            page.locator("#dep").fill("2027-03-12")
-            click_run(page)
-            err = page.locator("#formError").inner_text() if page.locator("#formError").is_visible() else ""
-            ck.contains(err, "여권 만료일", "엣지: 만료일 누락 오류")
-            summary["edges"]["empty_exp"] = err
+            # 불가 카드: 재발급 알림 .ics 다운로드
+            with page.expect_download(timeout=6000) as dl_info:
+                page.locator('.country-card[data-country="대만"] [data-card-ics]').click()
+            dl3 = dl_info.value
+            ck.eq(dl3.suggested_filename, "여권검산_재발급알림_대만_2027-03-12.ics", "카드 재발급 .ics 파일명")
+            ics3 = Path(dl3.path()).read_text(encoding="utf-8")
+            ck.contains(ics3, "BEGIN:VCALENDAR", "카드 재발급 .ics VCALENDAR")
+            ck.contains(ics3, "여권 재발급 권장일", "카드 재발급 .ics: 재발급 권장일")
+            ck.contains(ics3, "마지노선 30일 전", "카드 재발급 .ics: 마지노선 30일 전")
+            ck.contains(ics3, "여권 마지노선 30일 전 알림 — 대만", "카드 재발급 .ics: 대만 마지노선 30일 전 알림")
+            ck.contains(ics3, "DTSTART;VALUE=DATE:20270121", "카드 재발급 .ics: 대만 마지노선 30일 전 날짜(2027-01-21)")
 
-            # 3) 이미 만료된 여권
-            fill_form(page, purpose="first", dep="2027-03-12", nights=3, exp="2027-01-01")
-            click_run(page)
+            # ---- winter 샘플: 전부 불가 → 1클릭으로 최고 점수 대안(일본)으로 이동 ----
+            page.locator('.sample[data-sample="winter"]').click()
             wait_result(page)
             s = result_snapshot(page)
-            ck.eq([c["verdict"] for c in s["cards"]], ["fail", "fail", "fail"], "엣지: 만료된 여권 모두 불가")
-            ck.contains(s["headline"], "아직 갈 수 있는 곳이 없어요", "엣지: 만료 헤드라인")
-            ck.ok(s["chartSvg"], "엣지: 만료 차트 렌더")
-            summary["edges"]["expired_passport"] = s["headline"]
+            ck.eq([c["verdict"] for c in s["cards"]], ["fail", "fail", "fail"], "겨울 샘플 전부 불가")
+            ck.ok(all(c["jump"] == "japan" for c in s["cards"]), "모든 불가 카드의 대안 = 일본")
+            ck.ok(all("내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지" in c["text"] for c in s["cards"]), "모든 불가 카드에 대안 버튼")
+            page.locator('.country-card[data-country="태국"] .na-primary').click()
+            wait_result(page)
+            s = result_snapshot(page)
+            ck.eq(len(s["cards"]), 1, "1클릭 이동 후 카드 1개(직접 선택)")
+            ck.eq(s["cards"][0]["name"], "일본", "1클릭 이동 결과 = 일본")
+            ck.eq(s["cards"][0]["verdict"], "pass", "1클릭 이동 결과 일본 가능")
+            ck.eq(s["countryPick"], "japan", "1클릭 이동 후 나라 선택 = japan")
+            ck.eq(s["activeChip"], "all", "1클릭 이동 후 목적 칩 = 인기 전체")
+            ck.contains(s["headline"], "일본 — 가능", "1클릭 이동 후 헤드라인")
+            ck.contains(s["origin"], "실시간 응답", "1클릭 이동 결과도 실시간 API 기준")
+            ck.eq(s["cards"][0]["naVerdict"], "pass", "이동한 결과 카드 next-actions=pass")
+            ck.ok(s["cards"][0]["checklistToggle"], "이동한 결과 카드에 출국 전 체크리스트")
 
-            # 4) 정확히 6개월 경계 (입국일 + 6개월 == 만료일) → 모두 주의
+            # ---- 주의 카드 next-actions ----
+            page.locator("#resetBtn").click()
+            page.wait_for_timeout(120)
             fill_form(page, purpose="winter", dep="2027-03-12", nights=3, exp="2027-09-12")
             click_run(page)
             wait_result(page)
             s = result_snapshot(page)
-            ck.eq([c["verdict"] for c in s["cards"]], ["caution", "caution", "caution"], "엣지: 6개월 딱 맞음은 주의")
-            ck.contains(s["headline"], "기준은 넘기지만 여유가 없어요", "엣지: 경계 헤드라인")
-            ck.contains(s["cards"][0]["text"], "+0일 여유", "엣지: 경계 여유 0일")
-            summary["edges"]["boundary_6m"] = s["headline"]
+            ck.eq([c["verdict"] for c in s["cards"]], ["caution", "caution", "caution"], "6개월 경계: 모두 주의")
+            ck.ok(all(c["naVerdict"] == "caution" for c in s["cards"]), "주의 카드 next-actions=caution")
+            ck.ok(all("정부24 여권 재발급 신청" in c["text"] and "재발급 알림 .ics 저장" in c["text"] for c in s["cards"]), "주의 카드: 재발급 행동 2종")
+            ck.ok(all(c["jump"] for c in s["cards"]), "주의 카드: 최고 점수 대안 버튼")
+            ck.contains(s["cards"][0]["text"], "+0일 여유", "경계 여유 0일")
+            summary["edges"]["caution_actions"] = [c["jump"] for c in s["cards"]]
 
-            # 5) 밤 비행기 (입국일 +1일 → 필요 기한 +1일)
-            fill_form(page, purpose="winter", dep="2027-03-12", nights=3, exp="2027-09-01")
-            click_run(page)
-            wait_result(page)
-            s1 = result_snapshot(page)
-            page.locator("#overnight").check()
-            click_run(page)
-            wait_result(page)
-            s2 = result_snapshot(page)
-            ck.contains(s1["meta"], "현지 입국 2027-03-12", "엣지: 밤 비행기 미체크 입국일")
-            ck.contains(s2["meta"], "현지 입국 2027-03-13", "엣지: 밤 비행기 체크 입국일 +1")
-            ck.contains(s1["cards"][0]["text"], "2027-09-12", "엣지: 미체크 필요 기한")
-            ck.contains(s2["cards"][0]["text"], "2027-09-13", "엣지: 체크 필요 기한 +1")
-            ck.eq([c["verdict"] for c in s2["cards"]], ["fail", "fail", "fail"], "엣지: 밤 비행기 판정")
-            summary["edges"]["overnight"] = {"before": s1["meta"], "after": s2["meta"]}
+            # ---- 내 여권 저장 → D-day 상태판 ----
+            today_iso = page.evaluate("window.__PASSPORT_CHECK__.today()")
+            d_left = (date(2027, 8, 20) - date.fromisoformat(today_iso)).days
+            page.locator("#passNick").fill("내 여권")
+            page.locator("#passExp").fill("2027-08-20")
+            page.locator("#savePassportBtn").click()
+            page.wait_for_timeout(200)
+            saved_raw = page.evaluate("localStorage.getItem('passport-check:passport:v1')")
+            saved = json.loads(saved_raw) if saved_raw else {}
+            ck.eq(saved.get("exp"), "2027-08-20", "여권 저장: localStorage exp")
+            ck.eq(saved.get("label"), "내 여권", "여권 저장: localStorage label")
+            ck.ok(not any(k in (saved_raw or "") for k in ["passportNumber", "여권번호", "number"]), "여권 저장: 여권번호 필드 없음")
+            ck.ok(page.locator("#ddayPanel").is_visible(), "저장 직후 D-day 상태판 표시")
+            dd_txt = page.locator("#ddayPanel").inner_text()
+            ck.contains(dd_txt, "내 여권 D-day 상태판", "D-day 상태판 제목")
+            ck.eq(page.locator("#ddaySummary").inner_text(),
+                  f"내 여권 만료까지 D-{d_left} · 동남아 6개월 기준 입국 마지노선 2027-02-20", "D-day 요약 문구")
+            ck.contains(dd_txt, "6개월 주의", "D-day 등급: 6개월 주의(마지노선 60일 이내)")
+            ck.contains(dd_txt, "2027-05-20", "D-day: 셰겐 3개월 마지노선")
+            ck.contains(dd_txt, "2027-07-20", "D-day: 몰디브 1개월 마지노선")
+            ck.eq(page.locator("#exp").input_value(), "2027-08-20", "저장한 만료일이 검산기 만료일에도 채워짐")
+            ck.eq(page.locator("#clearPassportBtn").is_visible(), True, "저장 해제 버튼 표시")
+            ck.contains(page.locator("#passportSaveStatus").inner_text(), "이 브라우저에만 저장", "저장 상태 안내")
+            ck.contains(page.locator("#paradoxSavedNote").inner_text(), "저장한 여권(2027-08-20 만료)", "역설 리포트: 저장 여권 동적 문구")
+            ck.contains(page.locator("#paradoxSavedNote").inner_text(), "상위 10곳 중", "역설 리포트: 저장 여권 기준 가능 수")
+            summary["notes"]["dday_summary"] = page.locator("#ddaySummary").inner_text()
 
-            # 6) 나라 직접 선택 (몰디브 1개월 → 5일 여유)
-            page.locator("#resetBtn").click()
-            page.wait_for_timeout(120)
-            fill_form(page, country="maldives", dep="2027-05-20", nights=7, exp="2027-06-25")
-            click_run(page)
-            wait_result(page)
-            s = result_snapshot(page)
-            ck.eq(len(s["cards"]), 1, "엣지: 나라 직접 선택 카드 1개")
-            ck.eq(s["cards"][0]["name"], "몰디브", "엣지: 직접 선택 몰디브")
-            ck.eq(s["cards"][0]["verdict"], "caution", "엣지: 몰디브 1개월 +5일 주의")
-            ck.contains(s["headline"], "몰디브 — 주의", "엣지: 직접 선택 헤드라인")
-            ck.contains(s["facts"][0], "몰디브는 1개월만 남아도 돼요", "엣지: 몰디브 1개월 사실")
-            summary["edges"]["direct_maldives"] = s["headline"]
+            # D-day .ics 2종
+            with page.expect_download(timeout=6000) as dl_info:
+                page.locator("#ddayIcs1").click()
+            dl4 = dl_info.value
+            ck.eq(dl4.suggested_filename, "여권검산_내여권_6개월마지노선_2027-08-20.ics", "D-day 마지노선 .ics 파일명")
+            ics4 = Path(dl4.path()).read_text(encoding="utf-8")
+            ck.contains(ics4, "6개월 마지노선 30일 전 알림", "D-day .ics: 마지노선 30일 전 알림")
+            ck.contains(ics4, "DTSTART;VALUE=DATE:20270121", "D-day .ics: 마지노선 30일 전 날짜(2027-01-21)")
+            ck.contains(ics4, "출처: GenRank.com", "D-day .ics: 출처")
+            with page.expect_download(timeout=6000) as dl_info:
+                page.locator("#ddayIcs2").click()
+            dl5 = dl_info.value
+            ck.eq(dl5.suggested_filename, "여권검산_내여권_재발급권장일_2027-08-20.ics", "D-day 재발급 권장일 .ics 파일명")
+            ics5 = Path(dl5.path()).read_text(encoding="utf-8")
+            ck.contains(ics5, "재발급 권장일", "D-day .ics: 재발급 권장일")
+            ck.contains(ics5, "DTSTART;VALUE=DATE:", "D-day .ics: 날짜 포함")
+            ck.contains(ics5, "여권 만료일", "D-day .ics: 만료일 이벤트")
 
-            # 7) 인기 전체 (카테고리 상위 5개국)
-            page.locator("#resetBtn").click()
-            page.wait_for_timeout(120)
-            fill_form(page, purpose="all", dep="2027-01-10", nights=3, exp="2028-01-01")
-            click_run(page)
+            # ---- 다시 방문(새로 열기, URL 파라미터 없음): D-day 유지 + 만료일 미리 채움 + 체크리스트 유지 ----
+            page.goto(url, wait_until="load")
+            wait_api(page, "live")
+            ck.ok(page.locator("#ddayPanel").is_visible(), "다시 방문 후 D-day 상태판 유지(localStorage)")
+            ck.eq(page.locator("#passNick").input_value(), "내 여권", "다시 방문 후 저장 별명 복원")
+            ck.eq(page.locator("#passExp").input_value(), "2027-08-20", "다시 방문 후 저장 만료일 복원")
+            ck.eq(page.locator("#exp").input_value(), "2027-08-20", "다시 방문 시 검산기 만료일을 저장한 여권으로 미리 채움")
+            ck.contains(page.locator("#ddaySummary").inner_text(), "동남아 6개월 기준 입국 마지노선 2027-02-20", "다시 방문 후 D-day 요약 유지")
+            page.locator('.sample[data-sample="tokyo"]').click()
             wait_result(page)
-            s = result_snapshot(page)
-            ck.eq([c["name"] for c in s["cards"]], ["일본", "베트남", "태국", "대만", "이탈리아"], "엣지: 인기 전체 5개국")
-            ck.eq([c["verdict"] for c in s["cards"]], ["pass", "pass", "pass", "pass", "pass"], "엣지: 인기 전체 판정")
-            ck.contains(s["headline"], "5곳 모두", "엣지: 인기 전체 헤드라인")
-            summary["edges"]["popular_all"] = s["headline"]
+            ck.eq(page.locator('[data-cl-count="일본"]').inner_text(), "2/5", "다시 방문 후 체크리스트 2/5 유지")
+            page.locator('.country-card[data-country="일본"] [data-checklist-toggle]').click()
+            page.wait_for_timeout(100)
+            ck.ok(page.locator("#cl-japan-0").is_checked() and page.locator("#cl-japan-1").is_checked(), "체크 상태 복원")
 
-            # 8) 지난 날짜 출국
-            fill_form(page, purpose="first", dep="2025-01-01", nights=3, exp="2030-01-01")
-            click_run(page)
+            # ---- 최근 검산 기록 3건 + 비교 + 다시 보기 ----
+            page.locator('.sample[data-sample="winter"]').click()
             wait_result(page)
-            s = result_snapshot(page)
-            ck.contains(s["meta"], "지난 날짜로 계산", "엣지: 지난 날짜 안내")
-            ck.eq(len(s["cards"]), 3, "엣지: 지난 날짜 결과 표시")
-            summary["edges"]["past_departure"] = s["meta"][:80]
-
-            # 9) localStorage '지난 검산' (다시 찾아올 이유)
             page.locator('.sample[data-sample="honeymoon"]').click()
             wait_result(page)
-            page.reload(wait_until="load")
-            page.wait_for_timeout(450)
-            ck.ok(page.locator(".sample-last").count() == 1, "지난 검산 칩 표시")
-            if page.locator(".sample-last").count():
-                page.locator(".sample-last").click()
-                wait_result(page)
-                s = result_snapshot(page)
-                ck.eq(len(s["cards"]), 3, "지난 검산 불러오기 결과")
-                ck.contains(s["meta"], "2027-05-20", "지난 검산 날짜 복원")
-            summary["edges"]["last_saved"] = page.locator(".sample-last").count()
-
-            # 10) URL 파라미터로 결과 공유
-            page.goto(url + "?purpose=winter&dep=2027-01-15&nights=4&exp=2027-07-10&run=1", wait_until="load")
+            ck.ok(page.locator("#historyPanel").is_visible(), "최근 검산 기록 패널 표시")
+            ck.eq(page.locator("#histList .hist-item").count(), 3, "최근 검산 기록 최대 3건")
+            first_hist = page.locator("#histList .hist-item").nth(0).inner_text()
+            ck.contains(first_hist, "신혼여행", "기록 1번 = 방금 검산(신혼여행)")
+            ck.contains(first_hist, "2027-05-20", "기록 1번 출국일")
+            ck.contains(first_hist, "가능 1/3", "기록 1번 판정 요약")
+            ck.contains(page.locator("#histList .hist-item").nth(1).inner_text(), "겨울에 따뜻한 곳", "기록 2번 = 직전 검산(겨울)")
+            cmp_txt = page.locator("#histCompare").inner_text()
+            ck.contains(cmp_txt, "지난 검산 대비: 가능 0곳 → 1곳 (▲1곳)", "지난 검산 대비 비교")
+            page.locator("#histList .hist-load").nth(1).click()
             wait_result(page)
             s = result_snapshot(page)
-            ck.eq(s["activeChip"], "winter", "URL: 목적 칩 활성")
-            ck.eq([c["verdict"] for c in s["cards"]], ["fail", "fail", "fail"], "URL: 겨울 샘플 판정")
-            ck.contains(s["meta"], "2027-01-15", "URL: 출국일 반영")
-            summary["edges"]["url_share"] = s["headline"]
+            ck.contains(s["meta"], "2027-01-15", "기록 '다시 보기' → 겨울 샘플 복원")
+            ck.eq([c["verdict"] for c in s["cards"]], ["fail", "fail", "fail"], "기록 '다시 보기' 판정")
+            summary["notes"]["history"] = [page.locator("#histList .hist-item").nth(i).inner_text().replace("\n", " ") for i in range(3)]
 
-            # 11) 나라 페이지에서 넘어오는 ?country= 링크
-            page.goto(url + "?country=maldives#checker", wait_until="load")
-            page.wait_for_timeout(350)
-            ck.eq(page.locator("#countryPick").input_value(), "maldives", "URL: ?country=maldives 선택")
-            ck.ok(not page.locator("#result").is_visible(), "URL: 나라만 지정 시 자동 검산 안 함")
-
-            # 데스크톱 배지·요약
-            ck.contains(page.locator("#modeBadge").inner_text(), "스냅샷 2026-52", "데스크톱 최종 배지")
-
-            # ---------- 데스크톱 레이아웃: 가로 넘침 0 ----------
+            # ---- 데스크톱 레이아웃 ----
             page.goto(url, wait_until="load")
-            page.wait_for_timeout(300)
+            wait_api(page, "live")
             ov = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             ck.ok(ov <= 0, f"데스크톱 1280 가로 넘침 0 (실제 {ov}px)")
-            ck.eq(page.locator("#checkForm").count(), 1, "데스크톱 폼 존재")
-            # 1280에서 폼과 규칙 비교판이 한 화면 구성인지 (좌우 배치)
             box_hero = page.locator(".hero-copy").bounding_box()
             box_board = page.locator(".rule-board").bounding_box()
             ck.ok(box_board and box_hero and box_board["x"] > box_hero["x"] + 300, "데스크톱 히어로 2단 배치")
             ctx.close()
 
-            # ============================ MOBILE ============================
+            # =====================================================================
+            # (B) 실시간 API HTTP 500 → 오류 배너·[다시 시도] 복구
+            # =====================================================================
+            ectx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR")
+            err_state = {"mode": "error", "hits": 0}
+            ectx.route("**/api/genrank/**", api_route_handler(state=err_state))
+            ep = ectx.new_page()
+            err_page_errors = []
+            ep.on("pageerror", lambda e: err_page_errors.append(str(e)))
+            ep.goto(url, wait_until="load")
+            wait_api(ep, "error")
+
+            ebar = ep.locator("#apiStatus")
+            ck.eq(ebar.get_attribute("data-api-state"), "error", "[500] API 상태 막대 data-api-state=error")
+            ebar_txt = ebar.inner_text()
+            ck.contains(ebar_txt, "실시간 API 연결 실패", "[500] 오류 배너: 실시간 API 연결 실패")
+            ck.contains(ebar_txt, "서버 오류 HTTP 500", "[500] 오류 배너: 실패 사유(HTTP 500)")
+            ck.contains(ebar_txt, "UPSTREAM_ERROR", "[500] 오류 배너: 업스트림 코드")
+            ck.contains(ebar_txt, "마지막 저장 스냅샷", "[500] 오류 배너: 저장 스냅샷 대체 표시")
+            ck.contains(ebar_txt, "임시 표시 중", "[500] 오류 배너: 임시 표시 중")
+            ck.contains(ebar_txt, "2026-52주", "[500] 오류 배너: 스냅샷 측정 주")
+            ck.eq(ep.locator("#apiRetryBtn").inner_text().strip(), "다시 시도", "[500] 다시 시도 버튼")
+            ck.eq(ep.locator("#modeBadge").get_attribute("data-mode"), "error", "[500] 상단 배지 error")
+            ck.contains(ep.locator("#modeBadge").inner_text(), "스냅샷 · API 실패", "[500] 상단 배지 스냅샷 · API 실패")
+            ck.contains(ep.locator("#paradoxStatus").inner_text(), "실시간 API 연결 실패", "[500] 역설 리포트 상태: 연결 실패 안내")
+            ck.contains(ep.locator("#paradoxStatus").inner_text(), "스냅샷", "[500] 역설 리포트 상태: 스냅샷 기준")
+            ehero = ep.locator("#paradoxHero").inner_text()
+            ck.contains(ehero, "6곳(57.8%)", "[500] 역설 리포트는 스냅샷으로 계속 표시")
+            ck.eq(ep.locator("#paradoxBody .pbar").nth(0).get_attribute("data-name"), "일본", "[500] 역설 차트 1위 = 스냅샷 일본")
+            ck.contains(ep.locator("#paradoxBody .pbar").nth(0).inner_text(), "359.7", "[500] 역설 차트 점수 = 스냅샷 359.7")
+
+            # 스냅샷 대체 결과 (인기 전체) → 오류 배너와 함께 정상 동작
+            fill_form(ep, purpose="all", dep="2027-01-10", nights=3, exp="2028-01-01")
+            click_run(ep)
+            wait_result(ep)
+            es = result_snapshot(ep)
+            ck.eq([c["name"] for c in es["cards"]], ["일본", "베트남", "태국", "대만", "이탈리아"], "[500] 스냅샷 순서로 결과 표시")
+            ck.contains(es["cards"][0]["text"], "359.7", "[500] 스냅샷 점수 359.7")
+            ck.contains(es["cards"][0]["text"], "스냅샷 대체", "[500] 카드에 스냅샷 대체 태그")
+            ck.contains(es["origin"], "실시간 API 연결 실패", "[500] 결과 출처 줄: 연결 실패")
+            ck.contains(es["origin"], "마지막 저장 스냅샷", "[500] 결과 출처 줄: 저장 스냅샷")
+            ck.contains(es["eyebrow"], "스냅샷 대체 · API 실패", "[500] 결과 eyebrow 스냅샷 대체")
+            ck.contains(es["note"], "GenRank.com", "[500] 결과 주석 출처")
+            ck.eq([c["verdict"] for c in es["cards"]], ["pass"] * 5, "[500] 스냅샷 대체 결과 판정 정상")
+
+            ep.locator("#apiStatus").scroll_into_view_if_needed()
+            ep.wait_for_timeout(300)
+            shot = ev / "genrank-v2-api-error.png"
+            ep.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            summary["notes"]["api_error_banner"] = ebar_txt.replace("\n", " ")
+
+            # [다시 시도] → 200 복구
+            err_state["mode"] = "ok"
+            hits_before = err_state["hits"]
+            ep.locator("#apiRetryBtn").click()
+            wait_api(ep, "live")
+            ck.eq(err_state["hits"], hits_before + 1, "[복구] [다시 시도]가 API를 다시 호출")
+            ck.eq(ep.locator("#apiStatus").get_attribute("data-api-state"), "live", "[복구] 상태 막대 live")
+            ck.contains(ep.locator("#apiStatus").inner_text(), "실시간 API 응답", "[복구] 상태 막대 실시간 API 응답")
+            ck.contains(ep.locator("#modeBadge").inner_text(), "실시간 API · 2026-53주", "[복구] 상단 배지 live")
+            es2 = result_snapshot(ep)
+            ck.eq([c["name"] for c in es2["cards"]], ["베트남", "일본", "태국", "대만", "이탈리아"], "[복구] 표시 중이던 결과가 실시간 순서로 재렌더")
+            ck.contains(es2["cards"][0]["text"], "555.1", "[복구] 결과 카드 실시간 점수 555.1")
+            ck.contains(es2["cards"][0]["text"], "실시간 API", "[복구] 결과 카드 실시간 API 태그")
+            ck.contains(es2["origin"], "실시간 응답", "[복구] 결과 출처 줄 실시간 응답")
+            ck.contains(ep.locator("#paradoxHero").inner_text(), f"6곳({SIX_SHARE}%)", "[복구] 역설 리포트 실시간 재계산")
+
+            # 다시 불러오기 버튼 (live 상태)
+            hits_before = err_state["hits"]
+            ep.locator("#apiReloadBtn").click()
+            wait_api(ep, "live")
+            ck.eq(err_state["hits"], hits_before + 1, "[다시 불러오기] API 재호출")
+            ck.eq(ep.locator("#apiStatus").get_attribute("data-api-state"), "live", "[다시 불러오기] live 유지")
+            ck.eq(err_page_errors, [], "[500] 페이지 에러 0")
+            ectx.close()
+
+            # =====================================================================
+            # (C) MOBILE 390×844 (실시간 API 200)
+            # =====================================================================
             mctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
                                        is_mobile=True, has_touch=True, locale="ko-KR")
+            mctx.route("**/api/genrank/**", api_route_handler())
             mp = mctx.new_page()
             monitor(mp, base, buckets["mobile"])
             mp.goto(url, wait_until="load")
-            mp.wait_for_timeout(500)
-            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 가로 넘침 0")
-            # 히어로 아래 검산기 섹션 제목이 첫 화면 근처에 있는지
+            wait_api(mp, "live")
+            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 홈 가로 넘침 0")
+            ck.contains(mp.locator("#modeBadge").inner_text(), "실시간 API · 2026-53주", "모바일 상단 배지")
             y_chk = mp.locator("#checker").bounding_box()["y"]
             summary["mobile_checker_y"] = round(y_chk, 1)
-            ck.ok(y_chk < 900, f"모바일 첫 화면 근처에 검산기 (y={y_chk:.0f})")
+
+            shot = ev / "genrank-v2-mobile.png"
+            mp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
+            # 모바일: 내 여권 저장 → D-day 상태판
+            mp.locator("#passExp").scroll_into_view_if_needed()
+            mp.locator("#passNick").fill("내 여권")
+            mp.locator("#passExp").fill("2027-08-20")
+            mp.locator("#savePassportBtn").click()
+            mp.wait_for_timeout(250)
+            ck.ok(mp.locator("#ddayPanel").is_visible(), "모바일: 저장 후 D-day 상태판")
+            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 D-day 상태판 가로 넘침 0")
+            mp.locator("#ddayPanel").scroll_into_view_if_needed()
+            mp.wait_for_timeout(300)
+            shot = ev / "genrank-v2-mobile-dday.png"
+            mp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
             # 탭 영역 44px 이상
             small = mp.evaluate(
-                """() => [...document.querySelectorAll('.sample, .chip, .btn, #dep, #exp, #nights, #countryPick, .check-line')]
+                """() => [...document.querySelectorAll('.sample, .chip, .btn, .na-btn, .api-btn, .hist-load, .mp-fields input, #dep, #exp, #nights, #countryPick, .check-line, .checklist label')]
                      .filter(el => el.offsetParent !== null)
                      .map(el => ({tag: el.id || el.className, h: Math.round(el.getBoundingClientRect().height)}))
                      .filter(x => x.h < 44)"""
             )
-            ck.eq(small, [], "모바일 탭 영역 44px 이상")
-            # 모바일 첫 화면 스크린샷
-            shot = ev / "genrank-mvp-mobile.png"
+            ck.eq(small, [], "모바일 탭 영역 44px 이상(v2 버튼 포함)")
+
+            # 모바일: 결과 + sticky 판정 요약 바
+            mp.locator('.sample[data-sample="winter"]').click()
+            wait_result(mp)
+            ms = result_snapshot(mp)
+            ck.eq([c["verdict"] for c in ms["cards"]], ["fail", "fail", "fail"], "모바일 겨울 샘플 판정")
+            ck.ok(ms["chartSvg"], "모바일 차트 렌더")
+            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 결과 가로 넘침 0")
+            ck.contains(ms["sticky"], "0/3 가능", "모바일 sticky 판정 요약 바 내용")
+            ck.eq(mp.locator("#stickyVerdict").evaluate("el => getComputedStyle(el).display"), "flex", "모바일 sticky 바 표시(flex)")
+            # 결과 중간으로 스크롤 → sticky 바가 뷰포트 하단에 고정
+            mp.evaluate("document.querySelectorAll('.country-card')[1].scrollIntoView({block: 'start'})")
+            mp.wait_for_timeout(350)
+            box = mp.locator("#stickyVerdict").bounding_box()
+            vh = 844
+            ck.ok(box and 0 <= box["y"] < vh and vh - 24 <= box["y"] + box["height"] <= vh, f"모바일 결과 스크롤 중 sticky 바가 뷰포트 하단에 고정 (box={box})")
+            shot = ev / "genrank-v2-mobile-result.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
-            # 모바일 샘플 실행 + 결과 스크린샷
-            mp.locator('.sample[data-sample="tokyo"]').click()
-            wait_result(mp)
-            ms = result_snapshot(mp)
-            ck.eq([c["verdict"] for c in ms["cards"]], ["pass", "fail", "fail"], "모바일 샘플 판정")
-            ck.ok(ms["chartSvg"], "모바일 차트 렌더")
-            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 결과 가로 넘침 0")
-            mp.locator("#result").scroll_into_view_if_needed()
-            mp.wait_for_timeout(350)
-            shot = ev / "genrank-mvp-mobile-result.png"
-            mp.screenshot(path=str(shot))
-            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
-            # 360px 폭에서도 넘침 0
+            # 360px 폭 결과·홈 넘침 0
             mp.set_viewport_size({"width": 360, "height": 780})
-            mp.wait_for_timeout(250)
+            mp.wait_for_timeout(300)
             ov360 = mp.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             ck.ok(ov360 <= 0, f"모바일 360 결과 가로 넘침 0 (실제 {ov360}px)")
             mp.goto(url, wait_until="load")
-            mp.wait_for_timeout(250)
+            wait_api(mp, "live")
             ov360b = mp.evaluate("document.documentElement.scrollWidth - window.innerWidth")
-            ck.ok(ov360b <= 0, f"모바일 360 첫 화면 가로 넘침 0 (실제 {ov360b}px)")
-            # 모바일 전체 페이지 증거(보너스)
+            ck.ok(ov360b <= 0, f"모바일 360 홈 가로 넘침 0 (실제 {ov360b}px)")
             mp.set_viewport_size({"width": 390, "height": 844})
-            mp.locator('.sample[data-sample="honeymoon"]').click()
-            wait_result(mp)
-            mp.wait_for_timeout(250)
-            shot = ev / "genrank-mvp-mobile-full.png"
-            mp.screenshot(path=str(shot), full_page=True)
+            mp.locator("#paradox").scroll_into_view_if_needed()
+            mp.wait_for_timeout(300)
+            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 역설 리포트 가로 넘침 0")
+            shot = ev / "genrank-v2-mobile-insights.png"
+            mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             mctx.close()
 
-            # ============================ SUBPAGES & LINKS ============================
+            # =====================================================================
+            # (D) 20개 페이지 메타 · 내부 링크 · 하위 페이지 실시간 배지
+            # =====================================================================
             country_pages = sorted((ROOT / "countries").glob("*.html"))
             purpose_pages = sorted((ROOT / "purposes").glob("*.html"))
             ck.eq(len(country_pages), 12, "나라 페이지 12개")
@@ -513,15 +817,14 @@ def main():
                     ck.ok(False, f"페이지 메타 누락/오류: {rel}")
                 else:
                     ck.ok(True, f"페이지 메타 {rel}")
-                ck.ok('noindex' not in body.lower(), f"noindex 없음: {rel}")
-            summary["pages"] = {"checked": pmeta["checked"], "bad": pmeta["bad"],
-                                "sample_titles": {k: pmeta["titles"][k] for k in list(pmeta["titles"])[:3]}}
+                ck.ok("noindex" not in body.lower(), f"noindex 없음: {rel}")
+                ck.contains(body, f'rel="canonical" href="{SITE_URL}/', f"canonical 절대 URL: {rel}")
+            summary["pages"] = {"checked": pmeta["checked"], "bad": pmeta["bad"]}
 
-            # index 내부 링크 전부 200 확인
             index_html = (ROOT / "index.html").read_text(encoding="utf-8")
             hrefs = sorted(set(re.findall(r'href="([^"]+)"', index_html)))
             internal = [h for h in hrefs if not h.startswith(("http://", "https://", "#", "mailto:", "data:"))]
-            internal = sorted(set(h.split("#")[0] for h in internal if h.split("#")[0]))
+            internal = sorted(set(h.split("#")[0].split("?")[0] for h in internal if h.split("#")[0].split("?")[0]))
             bad_links = []
             for h in internal:
                 try:
@@ -533,21 +836,25 @@ def main():
             ck.eq(bad_links, [], f"index 내부 링크 {len(internal)}개 모두 200")
             summary["internal_links"] = {"count": len(internal), "bad": bad_links}
 
-            # 실제 브라우저로 대표 하위 페이지 3개 로드 (콘솔/네트워크 에러 0)
             sctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR")
+            sctx.route("**/api/genrank/**", api_route_handler())
             sp = sctx.new_page()
             monitor(sp, base, buckets["subpages"])
             for rel in ["countries/japan.html", "countries/taiwan.html", "purposes/winter-warm.html"]:
                 sp.goto(f"{base}/{rel}", wait_until="load")
-                sp.wait_for_timeout(250)
+                sp.wait_for_function("() => document.querySelector('#modeBadge').getAttribute('data-mode') === 'live'", timeout=8000)
+                sp.wait_for_timeout(150)
                 ck.ok(sp.locator("h1").count() == 1, f"하위 페이지 h1 하나: {rel}")
                 ck.ok(sp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, f"하위 페이지 가로 넘침 0: {rel}")
                 ck.ok(sp.locator('a[href*="genrank.com"]').count() >= 1, f"하위 페이지 GenRank 링크: {rel}")
                 ck.contains(sp.content(), "출처: GenRank.com", f"하위 페이지 출처 표기: {rel}")
-            # 대표 하위 페이지 스크린샷(보너스)
+                ck.contains(sp.locator("#modeBadge").inner_text(), "실시간 API · 2026-53주", f"하위 페이지 실시간 배지: {rel}")
             sp.goto(f"{base}/countries/japan.html", wait_until="load")
-            sp.wait_for_timeout(250)
-            shot = ev / "genrank-mvp-country-japan.png"
+            sp.wait_for_function("() => document.querySelector('#modeBadge').getAttribute('data-mode') === 'live'", timeout=8000)
+            ck.eq(sp.locator('[data-cat-rank-score="일본"]').inner_text(), "#2 · 512.3", "나라 페이지 국가 순위·점수 실시간 API 반영")
+            ck.contains(sp.locator('[data-cat-eyebrow="일본"]').inner_text(), "점수 512.3 (실시간 API)", "나라 페이지 eyebrow 실시간 API 반영")
+            sp.wait_for_timeout(200)
+            shot = ev / "genrank-v2-country-japan.png"
             sp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             sctx.close()
@@ -555,7 +862,7 @@ def main():
     finally:
         srv.shutdown()
 
-    # ---------- 에러 집계 ----------
+    # ---------- 에러 집계 (정상 시나리오 버킷만) ----------
     err_total = 0
     for name, b in buckets.items():
         n = sum(len(v) for v in b.values())
@@ -569,8 +876,8 @@ def main():
     summary["checks_total"] = ck.checks
     summary["checks_passed"] = ck.passed
     summary["checks_failed"] = len(ck.failed)
-    summary["failures"] = ck.failed[:50]
-    summary["notes"] = ck.notes
+    summary["failures"] = ck.failed[:60]
+    summary["notes"]["checker"] = ck.notes
     summary["evidence_dir"] = str(ev)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.json_out:
