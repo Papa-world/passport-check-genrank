@@ -9,5 +9,5 @@
  * 배포 안내는 README.md의 "실시간 API 연결"을 보세요.
  */
 window.GENRANK_CONFIG = {
-  proxyBase: ""
+  proxyBase: "/api/genrank"
 };
