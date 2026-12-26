@@ -22,6 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE_URL = (os.environ.get("SITE_URL") or "").strip().rstrip("/")
+# Cloudflare Pages는 /foo.html 을 확장자 없는 /foo 로 308 리다이렉트한다.
+# --pretty-urls 를 켜면 canonical·og:url·JSON-LD url·sitemap도 확장자 없는 최종 주소를 쓴다.
+PRETTY_URLS = False
 
 EDITION_WEEK = "2026-52"
 EDITION_DATE = "2026-12-20"
@@ -498,9 +501,22 @@ def esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
+def page_public_url(page_path: str) -> str:
+    """배포 도메인의 페이지 공개 주소 (PRETTY_URLS면 index.html → '/', foo.html → '/foo')."""
+    if not SITE_URL:
+        return ""
+    p = page_path.lstrip("/")
+    if PRETTY_URLS:
+        if p == "index.html":
+            return f"{SITE_URL}/"
+        if p.endswith(".html"):
+            p = p[:-5]
+    return f"{SITE_URL}/{p}"
+
+
 def read_time_meta(title: str, desc: str, page_path: str, og_image_rel: str) -> str:
     """페이지별 title/description/OG 메타."""
-    url = f"{SITE_URL}/{page_path.lstrip('/')}" if SITE_URL else ""
+    url = page_public_url(page_path)
     og_img = f"{SITE_URL}/{og_image_rel.lstrip('/')}" if SITE_URL else og_image_rel
     canonical = f'<link rel="canonical" href="{esc(url)}">' if url else ""
     og_url = f'<meta property="og:url" content="{esc(url)}">' if url else ""
@@ -889,7 +905,7 @@ def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") ->
         "isBasedOn": CATEGORY_URL,
     }]
     if SITE_URL:
-        graph[0]["url"] = f"{SITE_URL}/{page_path.lstrip('/')}"
+        graph[0]["url"] = page_public_url(page_path)
     graph.append({
         "@type": "FAQPage",
         "mainEntity": [
@@ -1496,13 +1512,13 @@ def build_purpose_page(p: dict, data: dict) -> str:
 def build_sitemap(data: dict) -> str:
     if not SITE_URL:
         return ""
-    urls = [f"{SITE_URL}/index.html"]
+    urls = [page_public_url("index.html")]
     for name, c in data["countries"].items():
-        urls.append(f"{SITE_URL}/countries/{c['id']}.html")
+        urls.append(page_public_url(f"countries/{c['id']}.html"))
     slug_map = {"first": "first-trip", "winter": "winter-warm", "budget": "budget", "best": "best-travel",
                 "honeymoon": "honeymoon", "parents": "parents", "history": "history-culture"}
     for p in data["purposes"]:
-        urls.append(f"{SITE_URL}/purposes/{slug_map[p['id']]}.html")
+        urls.append(page_public_url(f"purposes/{slug_map[p['id']]}.html"))
     body = "\n".join(f"  <url><loc>{esc(u)}</loc></url>" for u in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}\n</urlset>\n'
 
@@ -1521,11 +1537,13 @@ def write_text(path: Path, text: str) -> None:
 
 
 def main() -> None:
-    global SITE_URL
+    global SITE_URL, PRETTY_URLS
     ap = argparse.ArgumentParser()
     ap.add_argument("--site-url", default=SITE_URL, help="배포 도메인 (canonical/og:url/sitemap용)")
+    ap.add_argument("--pretty-urls", action="store_true", help="Cloudflare Pages용: .html 확장자 없는 주소를 canonical/og:url/sitemap에 사용")
     args = ap.parse_args()
     SITE_URL = (args.site_url or "").strip().rstrip("/")
+    PRETTY_URLS = bool(args.pretty_urls)
 
     data = build_data_js()
     write_text(ROOT / "assets" / "data.js", "/* GenRank.com 2026-52주 · 2026-12-25 스냅샷. 원본: https://www.genrank.com/ko-kr/c/places-travel-countries */\nwindow.GENRANK_DATA = " + json.dumps(data, ensure_ascii=False, indent=2) + ";\n")
@@ -1561,7 +1579,7 @@ def main() -> None:
     print("index:", (ROOT / "index.html").stat().st_size, "bytes")
     print("countries:", len(list((ROOT / "countries").glob("*.html"))))
     print("purposes:", len(list((ROOT / "purposes").glob("*.html"))))
-    print("site_url:", SITE_URL or "(none — canonical/sitemap 생략)")
+    print("site_url:", SITE_URL or "(none — canonical/sitemap 생략)", "· pretty_urls:", PRETTY_URLS)
 
 
 if __name__ == "__main__":
