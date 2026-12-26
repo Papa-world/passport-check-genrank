@@ -12,6 +12,7 @@ window.GENRANK_DATA = {
     "categoryName": "국가",
     "categoryNameEn": "Countries",
     "categoryUrl": "https://www.genrank.com/ko-kr/c/places-travel-countries",
+    "methodologyUrl": "https://www.genrank.com/methodology",
     "categoryTotal": 86,
     "snapshotNote": "GenRank.com 공개 페이지에서 2026-12-25 확인한 2026-52주(2026년 12월 20일 에디션) 스냅샷",
     "panel": [

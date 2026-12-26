@@ -208,6 +208,22 @@
     for (var i = 0; i < DATA.categoryTop.length; i++) if (DATA.categoryTop[i].name === name) return DATA.categoryTop[i];
     return null;
   }
+  // GenRank.com 링크는 전부 data.js에 있는 검증된 URL(categoryUrl·entityUrl·qUrl)만 쓴다.
+  function entityUrlOf(name) {
+    var c = DATA.countries[name];
+    if (c && c.entityUrl) return c.entityUrl;
+    for (var i = 0; i < DATA.purposes.length; i++) {
+      var its = DATA.purposes[i].items;
+      for (var j = 0; j < its.length; j++) if (its[j].name === name && its[j].entityUrl) return its[j].entityUrl;
+    }
+    var e = categoryEntryByName(name);
+    return e ? e.entityUrl : DATA.meta.categoryUrl;
+  }
+  function fmt1(n) {
+    var parts = Number(n).toFixed(1).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return parts.join('.');
+  }
 
   /* ---------------- rule engine ---------------- */
   function evaluateCountry(name, dep, nights, exp, overnight) {
@@ -589,12 +605,19 @@
         ? esc(c.name) + '은 잔여기간 6개월 규정을 따로 두지 않습니다. 귀국일 ' + ev.ret + '까지 유효하면 되고, ' + ev.margin + '일 여유가 있어요.'
         : esc(c.ruleLabel) + ' 기준을 ' + ev.margin + '일 넘겨요. ' + ev.requiredUntil + '까지 유효하면 됩니다.';
     }
+    var rankHref = (res.kind === 'question' && res.purpose.qUrl) ? res.purpose.qUrl : DATA.meta.categoryUrl;
+    var rankTitle = res.kind === 'question' ? 'GenRank.com 질문 페이지에서 이 질문 순위 보기' : 'GenRank.com 국가 카테고리에서 이 순위 보기';
     return '' +
       '<article class="country-card" data-country="' + esc(ev.name) + '" data-verdict="' + ev.verdict + '">' +
         '<div class="cc-head">' +
-          '<div class="cc-rank"><b>#' + item.rank + '</b><small>' + rankKind + ' ' + item.rank + '위</small></div>' +
+          '<a class="cc-rank" href="' + esc(rankHref) + '" target="_blank" rel="noopener" title="' + esc(rankTitle) + '"><b>#' + item.rank + '</b><small>' + rankKind + ' ' + item.rank + '위</small></a>' +
           '<div class="cc-title"><h4>' + esc(ev.name) + delta + '</h4>' +
-            '<p class="cc-score">' + scoreLineHTML(item, res.kind) + '</p></div>' +
+            '<p class="cc-score">' + scoreLineHTML(item, res.kind) + '</p>' +
+            '<p class="cc-src" aria-label="GenRank.com 원문 링크">' +
+              '<a class="src-chip" href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank 카테고리 ↗</a>' +
+              '<a class="src-chip" href="' + esc(item.entityUrl || c.entityUrl) + '" target="_blank" rel="noopener">이 나라 GenRank 페이지 ↗</a>' +
+              (res.kind === 'question' && res.purpose.qUrl ? '<a class="src-chip src-q" href="' + esc(res.purpose.qUrl) + '" target="_blank" rel="noopener">이 질문 GenRank 페이지 ↗</a>' : '') +
+            '</p></div>' +
           '<div class="stamp" data-verdict="' + ev.verdict + '" aria-label="판정 ' + verdictWord(ev.verdict) + '"><b>' + verdictWord(ev.verdict) + '</b><small>' + esc(stampSmall) + '</small></div>' +
         '</div>' +
         '<dl class="cc-rows">' +
@@ -725,6 +748,9 @@
       originLine = '국가 순위·점수: 저장 스냅샷(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)';
     }
     if (res.kind === 'question') originLine = '질문별 1~3위: GenRank.com 질문 결과(' + esc(res.purpose.week || DATA.meta.editionWeek) + '주 스냅샷) · ' + originLine;
+    originLine += ' <span class="origin-links">' +
+      (res.kind === 'question' && res.purpose.qUrl ? '<a href="' + esc(res.purpose.qUrl) + '" target="_blank" rel="noopener">질문 GenRank 원문 ↗</a>' : '') +
+      '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a></span>';
     var eyebrowBadge = res.kind === 'question'
       ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : ''))
       : originBadge;
@@ -762,6 +788,7 @@
           '<div class="result-actions">' +
             '<button type="button" class="btn btn-outline btn-sm" id="copyBtn">요약 복사</button>' +
             '<button type="button" class="btn btn-outline btn-sm" id="txtBtn">검산표 .txt</button>' +
+            '<button type="button" class="btn btn-outline btn-sm" id="shareBtn">공유 링크 복사</button>' +
             '<button type="button" class="btn btn-outline btn-sm" id="icsBtn">캘린더 .ics</button>' +
             '<a class="btn btn-outline btn-sm" href="' + esc(DATA.renewal.onlineUrl) + '" target="_blank" rel="noopener">정부24 여권 재발급</a>' +
           '</div>' +
@@ -824,6 +851,7 @@
     } else {
       inner = '<span class="api-dot" aria-hidden="true"></span><span class="api-text"><strong>저장 스냅샷 모드</strong> · GenRank.com ' + esc(DATA.meta.editionWeek) + '주 (' + esc(DATA.meta.fetchedAt) + ' 확인) · API 프록시 미설정</span>';
     }
+    inner += '<a class="api-src" href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a>';
     bar.innerHTML = inner;
   }
   function apiErrorReason(err) {
@@ -935,6 +963,97 @@
   }
 
   /* ---------------- AI 추천 역설 리포트 ---------------- */
+  var HURDLE_GROUPS = [
+    { id: 'jp', months: 0, title: '일본', sub: '잔여기간 제한 없음 · 체류기간 내 유효', names: ['일본'] },
+    { id: 'mv', months: 1, title: '몰디브', sub: '입국일 + 1개월', names: ['몰디브'] },
+    { id: 'sc', months: 3, title: '셰겐 이탈리아·스페인', sub: '셰겐 출국일 + 3개월', names: ['이탈리아', '스페인'] },
+    { id: 'sea', months: 6, title: '6개월 기준 8개국', sub: '베트남·태국·대만·라오스·이집트 등 · 입국일 + 6개월', names: ['베트남', '태국', '대만', '싱가포르', '필리핀', '라오스', '이집트', '인도네시아'] }
+  ];
+  function hurdleStripHTML() {
+    var items = HURDLE_GROUPS.map(function (g) {
+      var ranked = g.names.map(function (n) {
+        var ri = rankInfo(n);
+        return { name: n, rank: ri.rank, score: Number(ri.score), url: entityUrlOf(n) };
+      }).filter(function (x) { return x.rank != null; }).sort(function (a, b) { return a.rank - b.rank; });
+      var top = ranked.slice(0, 2).map(function (x) {
+        return '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.name) + '</a> <b>#' + x.rank + '</b> ' + x.score.toFixed(1) + '점';
+      }).join(' · ');
+      var more = ranked.length > 2 ? ' <span class="hs-more">+' + (ranked.length - 2) + '곳</span>' : '';
+      var cells = '';
+      for (var i = 0; i < 6; i++) cells += '<i' + (i < g.months ? ' class="on"' : '') + '></i>';
+      return '<div class="hs-item hs-' + g.id + '" data-hs="' + g.id + '" data-months="' + g.months + '">' +
+        '<div class="hs-top"><span class="hs-title">' + esc(g.title) + '</span><span class="hs-months"><b>' + g.months + '</b>개월</span></div>' +
+        '<span class="hs-meter" aria-hidden="true">' + cells + '</span>' +
+        '<span class="hs-sub">' + esc(g.sub) + '</span>' +
+        '<span class="hs-rank">GenRank ' + top + more + '&nbsp;<span aria-hidden="true">↗</span></span>' +
+        '</div>';
+    }).join('');
+    return '<aside class="rule-board hurdle-strip" id="hurdleStrip" aria-label="6개월 오해 바로잡기 — 나라별 여권 잔여 유효기간 기준과 GenRank.com 순위">' +
+      '<div class="hs-head"><span class="rb-kicker">6개월 오해 바로잡기</span>' +
+      '<span class="hs-note">“여권 6개월”은 만능이 아닙니다 — 나라마다 0·1·3·6개월, 옆에 GenRank.com 순위를 나란히</span></div>' +
+      '<div class="hs-grid">' + items + '</div></aside>';
+  }
+  function lossExpValue() {
+    if (state.lossExp) return state.lossExp;
+    var saved = readSavedPassport();
+    if (saved) return saved.exp;
+    return addDays(TODAY, 122);
+  }
+  function lossData(exp) {
+    var pd = paradoxData();
+    var dep = addDays(TODAY, 30), nights = 3;
+    var rows = [], total = 0, failSum = 0, okSum = 0;
+    pd.known.forEach(function (x) {
+      if (!x.c) return;
+      var ev = evaluateCountry(x.name, dep, nights, exp, false);
+      var r = { name: x.name, rank: x.rank, score: x.score, months: x.months, verdict: ev.verdict, margin: ev.margin, url: x.c.entityUrl };
+      rows.push(r); total += x.score;
+      if (ev.verdict === 'fail') failSum += x.score; else okSum += x.score;
+    });
+    var fails = rows.filter(function (r) { return r.verdict === 'fail'; }).sort(function (a, b) { return b.score - a.score; });
+    var oks = rows.filter(function (r) { return r.verdict !== 'fail'; }).sort(function (a, b) { return b.score - a.score; });
+    return { exp: exp, dep: dep, nights: nights, rows: rows, total: total, failSum: failSum, okSum: okSum, fails: fails, oks: oks, best: oks[0] || null, share: total > 0 ? failSum / total * 100 : 0 };
+  }
+  function lossListHTML(items, kind) {
+    if (!items.length) return '<li class="lr-empty">' + (kind === 'ok' ? '없음 — 지금 여권으로는 전부 입국 불가' : '없음 — 모든 곳에 갈 수 있어요') + '</li>';
+    return items.map(function (r) {
+      return '<li class="lr-item"><a href="' + esc(r.url) + '" target="_blank" rel="noopener">' + esc(r.name) + ' <span class="lr-go" aria-hidden="true">↗</span></a>' +
+        '<b>' + fmt1(r.score) + '점</b><em>' + r.months + '개월' + (kind === 'ok' && r.verdict === 'caution' ? ' · 주의 ' + r.margin + '일' : '') + '</em></li>';
+    }).join('');
+  }
+  function lossResultHTML(exp) {
+    var d = lossData(exp);
+    var sub;
+    if (d.best) {
+      sub = '갈 수 있는 최고 점수는 <a href="' + esc(d.best.url) + '" target="_blank" rel="noopener">' + esc(d.best.name) + '</a>(' + fmt1(d.best.score) + '점 · ' + d.best.months + '개월 기준' + (d.best.verdict === 'caution' ? ' · 여유 ' + d.best.margin + '일' : '') + ') · 갈 수 있는 곳 ' + d.oks.length + '곳(' + fmt1(d.okSum) + '점).';
+    } else {
+      sub = '지금 여권으로는 상위 ' + d.rows.length + '곳 모두 불가예요. 재발급이 먼저입니다.';
+    }
+    return '<p class="loss-big">AI 추천 점수 <mark id="lossShare">' + d.share.toFixed(1) + '%</mark> · <b id="lossPoints">' + fmt1(d.failSum) + '점</b>이 내 여권으로 입국 불가</p>' +
+      '<p class="loss-line" id="lossLine">AI 추천 상위 ' + d.rows.length + '곳 총점 ' + fmt1(d.total) + '점 중 ' + fmt1(d.failSum) + '점(' + d.share.toFixed(1) + '%)이 내 여권(' + esc(exp) + ' 만료)으로 입국 불가 — 출국일 ' + d.dep + ' · ' + d.nights + '박 ' + (d.nights + 1) + '일 기준.</p>' +
+      '<p class="loss-sub" id="lossSub">' + sub + '</p>' +
+      '<div class="loss-lists">' +
+        '<div class="loss-col loss-fail"><h4>내 여권으로 입국 불가 <span id="lossFailHead">' + d.fails.length + '곳 · ' + fmt1(d.failSum) + '점</span></h4><ul id="lossFailList">' + lossListHTML(d.fails, 'fail') + '</ul></div>' +
+        '<div class="loss-col loss-ok"><h4>갈 수 있는 곳 <span id="lossOkHead">' + d.oks.length + '곳 · ' + fmt1(d.okSum) + '점</span></h4><ul id="lossOkList">' + lossListHTML(d.oks, 'ok') + '</ul></div>' +
+      '</div>';
+  }
+  function lossCardHTML() {
+    var exp = lossExpValue();
+    return '<div class="loss-card" id="lossCard">' +
+      '<div class="loss-head"><p class="loss-eyebrow">내 여권 기준 탈락 점수 — GenRank.com 국가 순위 상위 10곳</p>' +
+      '<h3 class="loss-title">AI 추천 점수, 내 여권으로는 얼마나 날아가나</h3></div>' +
+      '<div class="loss-controls">' +
+        '<div class="loss-field"><label for="lossExp">내 여권 만료일</label><input type="date" id="lossExp" value="' + esc(exp) + '" min="2026-01-01" max="2040-12-31" autocomplete="off"></div>' +
+        '<div class="loss-quick" role="group" aria-label="빠른 선택">' +
+          '<button type="button" class="loss-q" data-loss-quick="182">6개월 남음</button>' +
+          '<button type="button" class="loss-q" data-loss-quick="122">4개월 남음</button>' +
+          '<button type="button" class="loss-q" data-loss-quick="30">1개월 남음</button>' +
+        '</div>' +
+        '<p class="loss-basis">출국일 = 오늘 + 30일 · 3박 4일 기준 · 점수 출처: <a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 순위 원문 ↗</a></p>' +
+      '</div>' +
+      '<div id="lossResult" class="loss-result">' + lossResultHTML(exp) + '</div>' +
+    '</div>';
+  }
   function paradoxData() {
     var top = rankedUniverse(10).map(function (r) {
       var c = DATA.countries[r.name] || null;
@@ -990,6 +1109,9 @@
     var best = cap[0];
     return '<p class="ic-live" id="paradoxSavedNote"><strong>내 여권 기준</strong> — 저장한 여권(' + esc(saved.exp) + ' 만료)으로 ' + dep + ' 출국(3박 4일)이면 상위 ' + pd.top.length + '곳 중 ' + cap.length + '곳 가능 · 최고 점수는 ' + esc(best.name) + ' (' + best.score.toFixed(1) + '점' + (best.verdict === 'caution' ? ' · 주의 ' + best.margin + '일' : '') + ').</p>';
   }
+  function grNameLink(name) {
+    return '<a href="' + esc(entityUrlOf(name)) + '" target="_blank" rel="noopener">' + esc(name) + '</a>';
+  }
   function paradoxBodyHTML() {
     var pd = paradoxData();
     var maxScore = Math.max.apply(null, pd.top.map(function (x) { return x.score; }).concat([1]));
@@ -1006,12 +1128,14 @@
         else if (x.previous_rank < x.rank) delta = '<span class="pb-delta down">▼' + (x.rank - x.previous_rank) + '</span>';
         else delta = '<span class="pb-delta same">–</span>';
       }
+      var ent = x.c ? x.c.entityUrl : entityUrlOf(x.name);
       return '<li class="pbar" data-name="' + esc(x.name) + '" data-hurdle="' + (x.months == null ? '' : x.months) + '">' +
         '<span class="pb-rank">' + x.rank + '</span>' +
-        '<span class="pb-name">' + esc(x.name) + delta + '</span>' +
+        '<span class="pb-name"><a href="' + esc(ent) + '" target="_blank" rel="noopener" title="' + esc(x.name) + ' GenRank.com 페이지">' + esc(x.name) + '</a>' + delta + '</span>' +
         '<span class="pb-track"><i class="pb-fill" style="width:' + w + '%"></i></span>' +
         '<span class="pb-score">' + x.score.toFixed(1) + '</span>' +
         '<span class="pb-hurdle ' + hcls + '" title="필요한 여권 잔여 유효기간"><span class="hbar">' + cellHtml + '</span><b>' + hlabel + '</b></span>' +
+        '<a class="pb-link" href="' + esc(ent) + '" target="_blank" rel="noopener" aria-label="' + esc(x.name) + ' GenRank.com 페이지">↗</a>' +
         '</li>';
     }).join('');
 
@@ -1036,7 +1160,7 @@
     // ① 6개월 장벽
     ins.push('<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span>' +
       '<h3>6개월 장벽 — 상위 ' + pd.known.length + '곳 중 ' + pd.six.length + '곳, 점수 비중 ' + pd.share.toFixed(1) + '%</h3>' +
-      '<p>' + (pd.six.length ? '입국일 기준 6개월이 필요한 나라: ' + esc(pd.six.map(function (x) { return x.name; }).join('·')) + ' (' + pd.six.length + '곳). 합산 ' + pd.sixScore.toFixed(1) + '점으로 상위 ' + pd.known.length + '곳 총점 ' + pd.totalScore.toFixed(1) + '점의 ' + pd.share.toFixed(1) + '%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.' : '현재 6개월 기준 나라는 없습니다.') + '</p></article>');
+      '<p>' + (pd.six.length ? '입국일 기준 6개월이 필요한 나라: ' + pd.six.map(function (x) { return grNameLink(x.name); }).join('·') + ' (' + pd.six.length + '곳). 합산 ' + pd.sixScore.toFixed(1) + '점으로 상위 ' + pd.known.length + '곳 총점 ' + pd.totalScore.toFixed(1) + '점의 ' + pd.share.toFixed(1) + '%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.' : '현재 6개월 기준 나라는 없습니다.') + '</p></article>');
     // ② 점수 ↔ 허들
     if (pd.topSix && pd.topLow) {
       var title2 = '점수와 허들은 따로 논다 — ' + pd.topLow.rank + '위 ' + esc(pd.topLow.name) + '(' + pd.topLow.score.toFixed(1) + '점)은 ' + pd.topLow.months + '개월 기준, ' + pd.topSix.rank + '위 ' + esc(pd.topSix.name) + '(' + pd.topSix.score.toFixed(1) + '점)은 ' + pd.topSix.months + '개월 기준';
@@ -1046,10 +1170,10 @@
     }
     // ③ 고점수·저허들 대안
     if (pd.bestAlt) {
-      var lowList = pd.lowByScore.map(function (x) { return x.name + ' ' + x.score.toFixed(1) + '점(' + x.months + '개월)'; }).join(' · ');
+      var lowList = pd.lowByScore.map(function (x) { return grNameLink(x.name) + ' ' + x.score.toFixed(1) + '점(' + x.months + '개월)'; }).join(' · ');
       ins.push('<article class="insight-card" data-insight="best-alt"><span class="ic-num">03</span>' +
-        '<h3>' + (pd.six.length ? '6개월을 못 채우는 여권도 ' : '') + '상위 ' + pd.known.length + '곳 중 ' + pd.low.length + '곳은 갈 수 있어요 — 최고 점수는 ' + esc(pd.bestAlt.name) + '(' + pd.bestAlt.score.toFixed(1) + '점)</h3>' +
-        '<p>허들 3개월 이하: ' + esc(lowList) + '. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p>' +
+        '<h3>' + (pd.six.length ? '6개월을 못 채우는 여권도 ' : '') + '상위 ' + pd.known.length + '곳 중 ' + pd.low.length + '곳은 갈 수 있어요 — 최고 점수는 ' + grNameLink(pd.bestAlt.name) + '(' + pd.bestAlt.score.toFixed(1) + '점)</h3>' +
+        '<p>허들 3개월 이하: ' + lowList + '. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p>' +
         paradoxSavedNote(pd) + '</article>');
     }
     // ④ AI 6곳 패널 언급
@@ -1066,9 +1190,13 @@
         '<p class="ph-eyebrow">GenRank.com 국가 순위 상위 ' + pd.top.length + '곳 × 여권 잔여 유효기간 기준</p>' +
         '<p class="ph-statement">' + heroStatement + '</p>' +
         '<p class="ph-sub">' + heroSub + '</p>' +
+        '<p class="ph-links"><a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 순위 원문 ↗</a>' +
+        (DATA.meta.methodologyUrl ? '<a href="' + esc(DATA.meta.methodologyUrl) + '" target="_blank" rel="noopener">측정 방법론 ↗</a>' : '') + '</p>' +
       '</div>' +
-      '<div class="paradox-chart" role="img" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">' +
-        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span></div>' +
+      hurdleStripHTML() +
+      lossCardHTML() +
+      '<div class="paradox-chart" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">' +
+        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span><span>GenRank</span></div>' +
         '<ol class="pbars">' + bars + '</ol>' +
         '<div class="paradox-legend"><span><i class="h0"></i>0개월(제한 없음)</span><span><i class="h1"></i>1~3개월</span><span><i class="h6"></i>6개월</span><span>허들 칸 1개 = 1개월</span></div>' +
       '</div>' +
@@ -1181,7 +1309,7 @@
 
   /* ---------------- form / state ---------------- */
   var state = {
-    purpose: 'all', countryId: '', lastResult: null, lastChartDraw: null, activeSample: ''
+    purpose: 'all', countryId: '', lastResult: null, lastChartDraw: null, activeSample: '', lossExp: ''
   };
   var els = {};
   function cacheEls() {
@@ -1199,7 +1327,7 @@
     $$('.chip', els.purposeChips).forEach(function (btn) {
       var on = btn.getAttribute('data-purpose') === id;
       btn.classList.toggle('is-active', on);
-      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     if (p && p.kind === 'question') {
       els.purposeLink.href = p.qUrl;
@@ -1348,6 +1476,13 @@
       setCopyStatus('검산표 .txt를 내려받았어요.');
       return;
     }
+    if (t.id === 'shareBtn') {
+      var shareUrl = location.href;
+      copyText(shareUrl).then(function (ok) {
+        setCopyStatus(ok ? '공유 링크를 복사했어요. 이 주소를 열면 같은 조건으로 바로 검산됩니다.' : '복사가 막혔어요 — 주소창의 링크를 복사해 주세요.');
+      });
+      return;
+    }
     if (t.id === 'icsBtn') {
       downloadFile('여권검산_일정_' + res.input.dep + '.ics', buildICS(res), 'text/calendar;charset=utf-8');
       setCopyStatus('캘린더 파일(.ics)을 내려받았어요.');
@@ -1407,6 +1542,7 @@
       lsSet(KEY_PASSPORT, JSON.stringify(saved));
       if (els.exp) els.exp.value = exp; // 검산기의 만료일도 함께 채워 둔다
       if (status) status.textContent = '이 브라우저에만 저장했어요. 서버로 보내지 않습니다.';
+      state.lossExp = '';
       renderMyPassport();
       renderParadox();
       return;
@@ -1414,6 +1550,7 @@
     if (t.id === 'clearPassportBtn') {
       lsDel(KEY_PASSPORT);
       if (status) status.textContent = '저장한 여권 정보를 지웠어요.';
+      state.lossExp = '';
       renderMyPassport();
       renderParadox();
       return;
@@ -1512,6 +1649,26 @@
     }
     if (els.myPassport) els.myPassport.addEventListener('click', handleMyPassportClick);
     if (els.apiStatus) els.apiStatus.addEventListener('click', handleApiBarClick);
+    var pdx = $('#paradox');
+    if (pdx) {
+      pdx.addEventListener('input', function (e) {
+        if (!e.target || e.target.id !== 'lossExp') return;
+        var v = toISO(e.target.value);
+        if (!v) return;
+        state.lossExp = v;
+        var box = $('#lossResult');
+        if (box) box.innerHTML = lossResultHTML(v);
+      });
+      pdx.addEventListener('click', function (e) {
+        var b = e.target.closest ? e.target.closest('[data-loss-quick]') : null;
+        if (!b) return;
+        var days = parseInt(b.getAttribute('data-loss-quick'), 10) || 0;
+        var v = addDays(TODAY, days);
+        state.lossExp = v;
+        var inp = $('#lossExp'); if (inp) inp.value = v;
+        var box = $('#lossResult'); if (box) box.innerHTML = lossResultHTML(v);
+      });
+    }
     var resizeTimer = null;
     window.addEventListener('resize', function () {
       if (!state.lastResult || !state.lastChartDraw) return;
@@ -1610,6 +1767,8 @@
     api: api,
     apiState: function () { return api.state; },
     paradox: paradoxData,
+    loss: lossData,
+    lossExpValue: lossExpValue,
     fetchLive: fetchLiveApi
   };
 })();
