@@ -426,6 +426,7 @@ def build_data_js() -> dict:
             "categoryName": "국가",
             "categoryNameEn": "Countries",
             "categoryUrl": CATEGORY_URL,
+            "methodologyUrl": f"{GENRANK_BASE}/methodology",
             "categoryTotal": 86,
             "snapshotNote": f"GenRank.com 공개 페이지에서 {FETCHED_AT} 확인한 {EDITION_WEEK}주({EDITION_DATE_KO} 에디션) 스냅샷",
             "panel": [
@@ -606,11 +607,132 @@ def my_passport_html() -> str:
     </div>"""
 
 
+def _gr_name_link(data: dict, name: str) -> str:
+    """나라 이름 → GenRank.com 해당 나라 페이지 링크 (data.js의 entityUrl만 사용)."""
+    c = data["countries"].get(name)
+    if not c:
+        return esc(name)
+    return f'<a href="{esc(c["entityUrl"])}" target="_blank" rel="noopener">{esc(name)}</a>'
+
+
+def _fmt1(n) -> str:
+    return f"{float(n):,.1f}"
+
+
 def api_status_html() -> str:
     """결과 바로 위의 실시간 API 상태 막대(첫 HTML은 불러오는 중 상태, JS가 응답에 따라 다시 그린다)."""
     return ("<div class=\"api-status\" id=\"apiStatus\" data-api-state=\"loading\" role=\"status\" aria-live=\"polite\">"
             "<span class=\"api-dot is-loading\" aria-hidden=\"true\"></span>"
-            "<span class=\"api-text\"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span></div>")
+            "<span class=\"api-text\"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>"
+            f"<a class=\"api-src\" href=\"{CATEGORY_URL}\" target=\"_blank\" rel=\"noopener\">GenRank.com 카테고리 원문 ↗</a></div>")
+
+
+HURDLE_GROUPS = [
+    {"id": "jp", "months": 0, "title": "일본", "sub": "잔여기간 제한 없음 · 체류기간 내 유효", "names": ["일본"]},
+    {"id": "mv", "months": 1, "title": "몰디브", "sub": "입국일 + 1개월", "names": ["몰디브"]},
+    {"id": "sc", "months": 3, "title": "셰겐 이탈리아·스페인", "sub": "셰겐 출국일 + 3개월", "names": ["이탈리아", "스페인"]},
+    {"id": "sea", "months": 6, "title": "6개월 기준 8개국", "sub": "베트남·태국·대만·라오스·이집트 등 · 입국일 + 6개월",
+     "names": ["베트남", "태국", "대만", "싱가포르", "필리핀", "라오스", "이집트", "인도네시아"]},
+]
+
+
+def _hurdle_strip_static(data: dict) -> str:
+    """6개월 오해 바로잡기 스트립 — 0/1/3/6개월 기준 + GenRank.com 순위(스냅샷). JS가 실시간 API 값으로 다시 그린다."""
+    out = []
+    for g in HURDLE_GROUPS:
+        ranked = []
+        for n in g["names"]:
+            c = data["countries"].get(n)
+            if not c:
+                continue
+            ranked.append({"name": n, "rank": c["categoryRank"], "score": float(c["categoryScore"]), "url": c["entityUrl"]})
+        ranked.sort(key=lambda x: x["rank"])
+        top = " · ".join(
+            f'<a href="{esc(x["url"])}" target="_blank" rel="noopener">{esc(x["name"])}</a> <b>#{x["rank"]}</b> {x["score"]:.1f}점'
+            for x in ranked[:2])
+        more = f' <span class="hs-more">+{len(ranked) - 2}곳</span>' if len(ranked) > 2 else ""
+        cells = "".join('<i class="on"></i>' if i < g["months"] else "<i></i>" for i in range(6))
+        out.append(
+            f'<div class="hs-item hs-{g["id"]}" data-hs="{g["id"]}" data-months="{g["months"]}">'
+            f'<div class="hs-top"><span class="hs-title">{esc(g["title"])}</span><span class="hs-months"><b>{g["months"]}</b>개월</span></div>'
+            f'<span class="hs-meter" aria-hidden="true">{cells}</span>'
+            f'<span class="hs-sub">{esc(g["sub"])}</span>'
+            f'<span class="hs-rank">GenRank {top}{more}&nbsp;<span aria-hidden="true">↗</span></span>'
+            f'</div>')
+    return ('<aside class="rule-board hurdle-strip" id="hurdleStrip" aria-label="6개월 오해 바로잡기 — 나라별 여권 잔여 유효기간 기준과 GenRank.com 순위">'
+            '<div class="hs-head"><span class="rb-kicker">6개월 오해 바로잡기</span>'
+            '<span class="hs-note">“여권 6개월”은 만능이 아닙니다 — 나라마다 0·1·3·6개월, 옆에 GenRank.com 순위를 나란히</span></div>'
+            f'<div class="hs-grid">{"".join(out)}</div></aside>')
+
+
+def _loss_result_static(data: dict, exp: str, dep: str) -> str:
+    """‘내 여권 탈락 점수’ 결과 HTML(스냅샷 기준). JS가 같은 구조로 실시간 재계산한다."""
+    rows = []
+    total = fail_sum = ok_sum = 0.0
+    for it in data["categoryTop"][:10]:
+        c = data["countries"].get(it["name"])
+        if not c:
+            continue
+        score = float(it["score"])
+        total += score
+        ev = evaluate_rule(it["name"], dep, 3, exp, False)
+        months = 0 if c["ruleType"] == "no_fixed" else c["months"]
+        row = {"name": it["name"], "score": score, "months": months, "verdict": ev["verdict"], "margin": ev["margin"], "url": c["entityUrl"]}
+        rows.append(row)
+        if ev["verdict"] == "fail":
+            fail_sum += score
+        else:
+            ok_sum += score
+    fails = sorted([r for r in rows if r["verdict"] == "fail"], key=lambda r: -r["score"])
+    oks = sorted([r for r in rows if r["verdict"] != "fail"], key=lambda r: -r["score"])
+    share = (fail_sum / total * 100) if total else 0.0
+    best = oks[0] if oks else None
+
+    def li(items, kind):
+        if not items:
+            return f'<li class="lr-empty">{"없음 — 지금 여권으로는 전부 입국 불가" if kind == "ok" else "없음 — 모든 곳에 갈 수 있어요"}</li>'
+        return "".join(
+            f'<li class="lr-item"><a href="{esc(r["url"])}" target="_blank" rel="noopener">{esc(r["name"])} <span class="lr-go" aria-hidden="true">↗</span></a>'
+            f'<b>{_fmt1(r["score"])}점</b><em>{r["months"]}개월'
+            f'{" · 주의 " + str(r["margin"]) + "일" if kind == "ok" and r["verdict"] == "caution" else ""}</em></li>'
+            for r in items)
+
+    if best:
+        sub = (f'갈 수 있는 최고 점수는 <a href="{esc(best["url"])}" target="_blank" rel="noopener">{esc(best["name"])}</a>'
+               f'({_fmt1(best["score"])}점 · {best["months"]}개월 기준'
+               f'{" · 여유 " + str(best["margin"]) + "일" if best["verdict"] == "caution" else ""})'
+               f' · 갈 수 있는 곳 {len(oks)}곳({_fmt1(ok_sum)}점).')
+    else:
+        sub = f'지금 여권으로는 상위 {len(rows)}곳 모두 불가예요. 재발급이 먼저입니다.'
+
+    return (
+        f'<p class="loss-big">AI 추천 점수 <mark id="lossShare">{share:.1f}%</mark> · <b id="lossPoints">{_fmt1(fail_sum)}점</b>이 내 여권으로 입국 불가</p>'
+        f'<p class="loss-line" id="lossLine">AI 추천 상위 {len(rows)}곳 총점 {_fmt1(total)}점 중 {_fmt1(fail_sum)}점({share:.1f}%)이 내 여권({esc(exp)} 만료)으로 입국 불가 — 출국일 {dep} · 3박 4일 기준.</p>'
+        f'<p class="loss-sub" id="lossSub">{sub}</p>'
+        '<div class="loss-lists">'
+        f'<div class="loss-col loss-fail"><h4>내 여권으로 입국 불가 <span id="lossFailHead">{len(fails)}곳 · {_fmt1(fail_sum)}점</span></h4><ul id="lossFailList">{li(fails, "fail")}</ul></div>'
+        f'<div class="loss-col loss-ok"><h4>갈 수 있는 곳 <span id="lossOkHead">{len(oks)}곳 · {_fmt1(ok_sum)}점</span></h4><ul id="lossOkList">{li(oks, "ok")}</ul></div>'
+        '</div>')
+
+
+def _loss_card_static(data: dict) -> str:
+    dep = add_days(EDITION_DATE, 30)      # 2027-01-19
+    exp = add_days(EDITION_DATE, 122)     # 2027-04-21 (약 4개월 남음)
+    return (
+        '<div class="loss-card" id="lossCard">'
+        '<div class="loss-head"><p class="loss-eyebrow">내 여권 기준 탈락 점수 — GenRank.com 국가 순위 상위 10곳</p>'
+        '<h3 class="loss-title">AI 추천 점수, 내 여권으로는 얼마나 날아가나</h3></div>'
+        '<div class="loss-controls">'
+        f'<div class="loss-field"><label for="lossExp">내 여권 만료일</label><input type="date" id="lossExp" value="{exp}" min="2026-01-01" max="2040-12-31" autocomplete="off"></div>'
+        '<div class="loss-quick" role="group" aria-label="빠른 선택">'
+        '<button type="button" class="loss-q" data-loss-quick="182">6개월 남음</button>'
+        '<button type="button" class="loss-q" data-loss-quick="122">4개월 남음</button>'
+        '<button type="button" class="loss-q" data-loss-quick="30">1개월 남음</button>'
+        '</div>'
+        f'<p class="loss-basis">출국일 = 오늘 + 30일 · 3박 4일 기준 · 점수 출처: <a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 순위 원문 ↗</a></p>'
+        '</div>'
+        f'<div id="lossResult" class="loss-result">{_loss_result_static(data, exp, dep)}</div>'
+        '</div>')
 
 
 def _paradox_static(data: dict) -> str:
@@ -655,13 +777,15 @@ def _paradox_static(data: dict) -> str:
                 delta = f'<span class="pb-delta down">▼{x["rank"] - x["prev"]}</span>'
             else:
                 delta = '<span class="pb-delta same">–</span>'
+        ent = x["c"]["entityUrl"] if x["c"] else CATEGORY_URL
         bars.append(
             f'<li class="pbar" data-name="{esc(x["name"])}" data-hurdle="{"" if x["months"] is None else x["months"]}">'
             f'<span class="pb-rank">{x["rank"]}</span>'
-            f'<span class="pb-name">{esc(x["name"])}{delta}</span>'
+            f'<span class="pb-name"><a href="{esc(ent)}" target="_blank" rel="noopener" title="{esc(x["name"])} GenRank.com 페이지">{esc(x["name"])}</a>{delta}</span>'
             f'<span class="pb-track"><i class="pb-fill" style="width:{w}%"></i></span>'
             f'<span class="pb-score">{x["score"]:.1f}</span>'
             f'<span class="pb-hurdle {hcls}" title="필요한 여권 잔여 유효기간"><span class="hbar">{cells_html}</span><b>{hlabel}</b></span>'
+            f'<a class="pb-link" href="{esc(ent)}" target="_blank" rel="noopener" aria-label="{esc(x["name"])} GenRank.com 페이지">↗</a>'
             f'</li>'
         )
 
@@ -680,11 +804,11 @@ def _paradox_static(data: dict) -> str:
 
     ins = []
     if six:
-        six_names = "·".join(x["name"] for x in six)
+        six_names = "·".join(_gr_name_link(data, x["name"]) for x in six)
         ins.append(
             '<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span>'
             f'<h3>6개월 장벽 — 상위 {len(known)}곳 중 {len(six)}곳, 점수 비중 {share:.1f}%</h3>'
-            f'<p>입국일 기준 6개월이 필요한 나라: {esc(six_names)} ({len(six)}곳). 합산 {six_score:.1f}점으로 상위 {len(known)}곳 총점 {total:.1f}점의 {share:.1f}%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.</p></article>'
+            f'<p>입국일 기준 6개월이 필요한 나라: {six_names} ({len(six)}곳). 합산 {six_score:.1f}점으로 상위 {len(known)}곳 총점 {total:.1f}점의 {share:.1f}%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.</p></article>'
         )
     else:
         ins.append('<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span><h3>6개월 장벽 — 해당 나라 없음</h3><p>현재 6개월 기준 나라는 없습니다.</p></article>')
@@ -700,11 +824,11 @@ def _paradox_static(data: dict) -> str:
         body2 = f"6개월 기준 {len(six)}곳의 평균 점수는 {avg_six:.1f}점, 0~3개월 기준 {len(low)}곳은 {avg_low:.1f}점. {tail2}"
         ins.append(f'<article class="insight-card" data-insight="score-hurdle"><span class="ic-num">02</span><h3>{title2}</h3><p>{body2}</p></article>')
     if best_alt is not None:
-        low_list = " · ".join(f"{x['name']} {x['score']:.1f}점({x['months']}개월)" for x in low_by_score)
+        low_list = " · ".join(f"{_gr_name_link(data, x['name'])} {x['score']:.1f}점({x['months']}개월)" for x in low_by_score)
         ins.append(
             '<article class="insight-card" data-insight="best-alt"><span class="ic-num">03</span>'
-            f'<h3>{"6개월을 못 채우는 여권도 " if six else ""}상위 {len(known)}곳 중 {len(low)}곳은 갈 수 있어요 — 최고 점수는 {esc(best_alt["name"])}({best_alt["score"]:.1f}점)</h3>'
-            f'<p>허들 3개월 이하: {esc(low_list)}. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p></article>'
+            f'<h3>{"6개월을 못 채우는 여권도 " if six else ""}상위 {len(known)}곳 중 {len(low)}곳은 갈 수 있어요 — 최고 점수는 {_gr_name_link(data, best_alt["name"])}({best_alt["score"]:.1f}점)</h3>'
+            f'<p>허들 3개월 이하: {low_list}. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p></article>'
         )
     # ④ AI 6곳 패널 언급 (질문별 결과 스냅샷의 "24개 답변 중 언급" 합계)
     mention = {}
@@ -736,9 +860,13 @@ def _paradox_static(data: dict) -> str:
         f'<p class="ph-eyebrow">GenRank.com 국가 순위 상위 {len(top)}곳 × 여권 잔여 유효기간 기준</p>'
         f'<p class="ph-statement">{hero_statement}</p>'
         f'<p class="ph-sub">{hero_sub}</p>'
+        f'<p class="ph-links"><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 순위 원문 ↗</a>'
+        f'<a href="{GENRANK_BASE}/methodology" target="_blank" rel="noopener">측정 방법론 ↗</a></p>'
         '</div>'
-        '<div class="paradox-chart" role="img" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">'
-        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span></div>'
+        + _hurdle_strip_static(data)
+        + _loss_card_static(data)
+        + '<div class="paradox-chart" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">'
+        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span><span>GenRank</span></div>'
         f'<ol class="pbars">{"".join(bars)}</ol>'
         '<div class="paradox-legend"><span><i class="h0"></i>0개월(제한 없음)</span><span><i class="h1"></i>1~3개월</span><span><i class="h6"></i>6개월</span><span>허들 칸 1개 = 1개월</span></div>'
         '</div>'
@@ -746,11 +874,11 @@ def _paradox_static(data: dict) -> str:
     )
 
 
-def jsonld_index(desc: str, faqs: list) -> str:
-    """검색 노출 보강: WebApplication + FAQPage 구조화 데이터(JSON-LD)."""
+def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") -> str:
+    """검색 노출 보강: 모든 정적 페이지에 WebApplication + FAQPage 구조화 데이터(JSON-LD)."""
     graph = [{
         "@type": "WebApplication",
-        "name": "여권검산",
+        "name": "여권검산" + (f" — {name_suffix}" if name_suffix else ""),
         "alternateName": "AI가 뽑은 나라, 내 여권으로 갈 수 있나",
         "description": desc,
         "applicationCategory": "TravelApplication",
@@ -761,7 +889,7 @@ def jsonld_index(desc: str, faqs: list) -> str:
         "isBasedOn": CATEGORY_URL,
     }]
     if SITE_URL:
-        graph[0]["url"] = f"{SITE_URL}/index.html"
+        graph[0]["url"] = f"{SITE_URL}/{page_path.lstrip('/')}"
     graph.append({
         "@type": "FAQPage",
         "mainEntity": [
@@ -780,13 +908,20 @@ def build_index(data: dict) -> str:
             "외교부 해외안전여행과 각국 공관 안내(2026-12-25 확인)와 대조했습니다.")
     meta = read_time_meta(title, desc, "index.html", "assets/og-image.png")
 
-    # purpose chips
+    # purpose chips — 칩 옆에 GenRank.com 질문 원문 링크(↗)를 붙인다 (data.js의 qUrl만 사용)
     chip_buttons = [
-        f'<button type="button" class="chip is-active" role="radio" aria-checked="true" data-purpose="all">인기 전체</button>'
+        '<span class="chip-wrap">'
+        '<button type="button" class="chip is-active" aria-pressed="true" data-purpose="all">인기 전체</button>'
+        f'<a class="chip-src" href="{CATEGORY_URL}" target="_blank" rel="noopener" aria-label="인기 전체 GenRank.com 국가 카테고리 순위 보기" title="GenRank.com 국가 카테고리 순위 보기">↗</a>'
+        '</span>'
     ]
-    for p in data["purposes"]:
+    for p in PURPOSES:
+        qurl = f"{GENRANK_BASE}/ko-kr/q/{p['qSlug']}"
         chip_buttons.append(
-            f'<button type="button" class="chip" role="radio" aria-checked="false" data-purpose="{p["id"]}">{esc(p["chip"])}</button>'
+            f'<span class="chip-wrap">'
+            f'<button type="button" class="chip" aria-pressed="false" data-purpose="{p["id"]}">{esc(p["chip"])}</button>'
+            f'<a class="chip-src" href="{qurl}" target="_blank" rel="noopener" aria-label="{esc(p["label"])} 질문 GenRank.com에서 보기" title="GenRank.com 질문 원문: {esc(p["question"])}">↗</a>'
+            f'</span>'
         )
 
     # sample chips
@@ -802,22 +937,37 @@ def build_index(data: dict) -> str:
     for name, c in data["countries"].items():
         country_options.append(f'<option value="{c["id"]}">{esc(name)} — {esc(c["ruleLabel"])}</option>')
 
-    # recommendation rows (질문별 AI 추천 3곳)
+    # recommendation rows (질문별 AI 추천 3곳) — 질문·나라 점수마다 GenRank.com 링크
     rec_rows = []
-    for p in data["purposes"]:
+    for p in PURPOSES:
+        qurl = f"{GENRANK_BASE}/ko-kr/q/{p['qSlug']}"
         items = "".join(
-            f'<span class="rec-item"><b>{it["rank"]}</b>{esc(it["name"])} <small>{it["score"]:.1f}</small></span>'
+            f'<a class="rec-item" href="{GENRANK_BASE}/ko-kr/e/{COUNTRIES[it["name"]]["slug"]}" target="_blank" rel="noopener" title="GenRank.com {esc(it["name"])} 페이지">'
+            f'<b>{it["rank"]}</b>{esc(it["name"])} <small>{it["score"]:.1f}</small><i class="rec-item-go" aria-hidden="true">↗</i></a>'
             for it in p["items"]
         )
         rec_rows.append(
             f'<li class="rec-row">'
+            f'<div class="rec-head">'
             f'<button type="button" class="rec-btn" data-purpose-jump="{p["id"]}">'
             f'<span class="rec-q"><span class="rec-label">{esc(p["label"])}</span>'
             f'<span class="rec-text">“{esc(p["question"])}”</span></span>'
-            f'<span class="rec-items">{items}</span>'
             f'<span class="rec-go" aria-hidden="true">{ARROW_SVG}</span>'
-            f'</button></li>'
+            f'</button>'
+            f'<a class="rec-glink" href="{qurl}" target="_blank" rel="noopener" title="GenRank.com 질문 원문: {esc(p["question"])}">↗ GenRank 질문 페이지</a>'
+            f'</div>'
+            f'<div class="rec-items">{items}</div>'
+            f'</li>'
         )
+
+    question_source_links = (
+        '<p class="source-meta">질문 7개 GenRank.com 원문</p><ul class="source-links q-links">'
+        + "".join(
+            f'<li><a href="{GENRANK_BASE}/ko-kr/q/{p["qSlug"]}" target="_blank" rel="noopener">“{esc(p["question"])}”</a></li>'
+            for p in PURPOSES
+        )
+        + '</ul>'
+    )
 
     # rules table
     rule_rows = []
@@ -829,7 +979,8 @@ def build_index(data: dict) -> str:
             f'<td><span class="rule-pill rule-{c["ruleType"]}">{esc(c["ruleLabel"])}</span></td>'
             f'<td>{esc(c["basisKo"])}</td>'
             f'<td class="col-visa">{esc(c["visa"])}</td>'
-            f'<td class="col-src"><a href="{esc(src["url"])}" target="_blank" rel="noopener">{esc(src["label"])}</a></td>'
+            f'<td class="col-src"><a href="{esc(src["url"])}" target="_blank" rel="noopener">{esc(src["label"])}</a>'
+            f' · <a class="tbl-gr" href="{esc(c["entityUrl"])}" target="_blank" rel="noopener" title="GenRank.com {esc(name)} 페이지">GenRank.com {esc(name)} ↗</a></td>'
             f'</tr>'
         )
 
@@ -854,7 +1005,7 @@ def build_index(data: dict) -> str:
         f'<details class="faq"><summary>{esc(q)}</summary><div class="faq-a"><p>{esc(a)}</p></div></details>'
         for q, a in faqs
     )
-    jsonld = jsonld_index(desc, faqs)
+    jsonld = jsonld_page(desc, "index.html", faqs)
 
     html_doc = f"""<!doctype html>
 <html lang="ko">
@@ -876,50 +1027,34 @@ def build_index(data: dict) -> str:
 <main>
   <section class="hero wrap" aria-labelledby="heroTitle">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span>GenRank.com <span data-week-label>{EDITION_WEEK}</span>주 · 실시간 API v2 · 외교부 출입국정보 {FETCHED_AT} 대조</span></p>
+      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com</a> 국가 카테고리 <span data-week-label>{EDITION_WEEK}</span>주 · 실시간 API v2<span class="eyebrow-extra"> · 외교부 출입국정보 {FETCHED_AT} 대조</span></span></p>
       <h1 id="heroTitle">AI가 1위로 꼽은 나라,<br><em>내 여권</em>으로 갈 수 있나.</h1>
-      <p class="lede">출국일과 여권 만료일을 넣으면, GenRank.com이 AI 6곳의 답에서 뽑은 나라별로 <strong>여권 잔여 유효기간</strong>을 30초 만에 검산합니다. 예약 버튼을 누르기 전에요.</p>
-      <ul class="hero-points">
-        <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 연결 실패 사유와 저장 스냅샷 대체를 화면에 그대로 표시</span></li>
-        <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
-        <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
-        <li>{CHECK_SVG}<span>내 여권을 저장하면 D-day 상태판과 .ics 리마인더 · 입력한 날짜는 브라우저 밖으로 나가지 않음</span></li>
-      </ul>
+      <p class="lede"><span class="lede-long">출국일과 여권 만료일을 넣으면, GenRank.com이 AI 6곳의 답에서 뽑은 나라별로 <strong>여권 잔여 유효기간</strong>을 30초 만에 검산합니다. 예약 버튼을 누르기 전에요.</span><span class="lede-short">출국일과 여권 만료일만 넣으면 GenRank.com AI 추천 나라별 여권 조건을 30초 만에 검산합니다.</span></p>
     </div>
-    <aside class="rule-board" aria-label="나라별 여권 기준 비교">
-      <div class="rb-head">
-        <span class="rb-kicker">규칙 비교판</span>
-        <span class="rb-note">필요한 잔여 유효기간</span>
-      </div>
-      {rule_board_html()}
-      <p class="rb-foot">기준을 정하지 않은 나라(일본)를 6개월로 계산하면 멀쩡한 여권을 바꾸게 됩니다.</p>
-    </aside>
   </section>
 
   <section id="checker" class="wrap section checker" aria-labelledby="checkerTitle">
-    <div class="section-head">
+    <div class="checker-head">
       <span class="sec-num">01</span>
       <h2 id="checkerTitle">30초 여권 검산</h2>
-      <p>여행 목적을 고르고 날짜 세 칸만 채우면 끝. 샘플 5종으로 먼저 해 봐도 됩니다.</p>
+      <p>여행 목적과 날짜 세 칸만 채우면 끝 — 아래 샘플을 누르면 바로 검산됩니다.</p>
     </div>
-
-    {my_passport_html()}
 
     <form id="checkForm" class="check-form" novalidate>
       <fieldset class="purpose-set">
-        <legend>여행 목적 <span>GenRank.com 질문 7개 중 하나를 고르면, 그 질문에서 AI가 꼽은 나라 3곳으로 검산해요.</span></legend>
-        <div class="chips" id="purposeChips" role="radiogroup" aria-label="여행 목적">
+        <legend>여행 목적 <span>하나를 고르면 그 질문에서 AI가 꼽은 나라 3곳으로 검산 · 칩 옆 ↗는 GenRank.com 질문 원문</span></legend>
+        <div class="chips" id="purposeChips" role="group" aria-label="여행 목적">
           {"".join(chip_buttons)}
         </div>
         <p class="q-source" id="purposeSource">선택한 질문: <a id="purposeLink" href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 종합 순위</a> <span id="purposeWeek">· {EDITION_WEEK}주</span></p>
       </fieldset>
 
       <div class="field-grid">
-        <div class="field">
+        <div class="field field-dep">
           <label for="dep">출국일 <span class="req">필수</span></label>
           <input type="date" id="dep" name="dep" required min="2026-12-25" max="2035-12-31" autocomplete="off">
         </div>
-        <div class="field">
+        <div class="field field-nights">
           <label for="nights">여행 기간</label>
           <select id="nights" name="nights">
             <option value="1">1박 2일</option>
@@ -934,33 +1069,33 @@ def build_index(data: dict) -> str:
             <option value="14">14박 15일</option>
           </select>
         </div>
-        <div class="field">
+        <div class="field field-exp">
           <label for="exp">여권 만료일 <span class="req">필수</span></label>
           <input type="date" id="exp" name="exp" required min="2026-01-01" max="2040-12-31" autocomplete="off">
+        </div>
+        <div class="field field-submit">
+          <label class="submit-label" for="runBtn">검산하기</label>
+          <div class="submit-row">
+            <button type="submit" class="btn btn-primary" id="runBtn"><span class="run-long">여권 검산하기</span><span class="run-short">검산하기</span>{ARROW_SVG}</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="resetBtn">초기화</button>
+          </div>
         </div>
         <div class="field field-check">
           <label class="check-line" for="overnight">
             <input type="checkbox" id="overnight" name="overnight">
-            <span>현지에 다음 날 도착 (밤 비행기)</span>
+            <span class="cl-long">현지에 다음 날 도착 (밤 비행기)</span><span class="cl-short">다음 날 도착 (밤 비행기)</span>
           </label>
-          <p class="hint">입국일 기준 나라는 도착일이 하루 늦어져요.</p>
         </div>
         <div class="field field-country">
           <label for="countryPick">나라 직접 고르기 <span class="opt">선택</span></label>
           <select id="countryPick" name="countryPick">
             {"".join(country_options)}
           </select>
-          <p class="hint">고르면 AI 추천 목록 대신 그 나라 하나만 검산합니다.</p>
         </div>
+        <p class="hint field-privacy">여권 번호·이름은 쓰지 않습니다. 날짜는 이 브라우저에서만 계산.</p>
       </div>
 
       <div id="formError" class="form-error" role="alert" hidden></div>
-
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary" id="runBtn"><span>여권 검산하기</span>{ARROW_SVG}</button>
-        <button type="button" class="btn btn-ghost" id="resetBtn">초기화</button>
-        <p class="privacy-note">여권 번호·이름은 쓰지 않습니다. 날짜는 이 브라우저에서만 계산.</p>
-      </div>
     </form>
 
     <div class="samples" role="group" aria-label="샘플 케이스 5종">
@@ -971,6 +1106,18 @@ def build_index(data: dict) -> str:
     {api_status_html()}
 
     <div id="result" class="result" hidden aria-live="polite"></div>
+
+    {my_passport_html()}
+
+    <details class="hero-more">
+      <summary>여권검산이 다른 점 4가지 — GenRank API v2 실시간 · 질문별 3곳 · 6개월 오해 · 내 여권 저장</summary>
+      <ul class="hero-points">
+        <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 연결 실패 사유와 저장 스냅샷 대체를 화면에 그대로 표시</span></li>
+        <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
+        <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
+        <li>{CHECK_SVG}<span>내 여권을 저장하면 D-day 상태판과 .ics 리마인더 · 입력한 날짜는 브라우저 밖으로 나가지 않음</span></li>
+      </ul>
+    </details>
   </section>
 
   <section id="paradox" class="wrap section paradox" aria-labelledby="paradoxTitle">
@@ -1032,6 +1179,7 @@ def build_index(data: dict) -> str:
           <li><a href="{GENRANK_BASE}/ko-kr/q/travel-countries-best-general-2" target="_blank" rel="noopener">질문 예: 첫 해외여행으로 가기 좋은 나라</a></li>
           <li><a href="{GENRANK_BASE}/methodology" target="_blank" rel="noopener">GenRank.com 방법론</a></li>
         </ul>
+        {question_source_links}
       </article>
       <article class="source-block">
         <h3>② 외교부·각국 공관 <small>여권 규정</small></h3>
@@ -1104,7 +1252,8 @@ def build_country_page(name: str, data: dict) -> str:
             f'<li><a href="{r["qUrl"]}" target="_blank" rel="noopener">'
             f'<span class="qr-q">{esc(r["question"])}</span>'
             f'<span class="qr-rank">#{r["rank"]}</span><span class="qr-score">{r["score"]:.1f}</span>'
-            f'<span class="qr-mention">{esc(r["mention"])}</span></a></li>'
+            f'<span class="qr-mention">{esc(r["mention"])}</span>'
+            f'<span class="qr-go">GenRank ↗</span></a></li>'
             for r in ranks
         )
         q_block = f'<ul class="country-qlist">{q_rows}</ul>'
@@ -1121,6 +1270,15 @@ def build_country_page(name: str, data: dict) -> str:
 
     # 예시 계산
     ex = evaluate_rule(name, "2027-03-12", 3, "2099-01-01", False)  # 필요일만 뽑기
+    country_faqs = [
+        (f"{name} 입국 시 여권 유효기간은 얼마나 남아야 하나요?",
+         f"{name}은(는) ‘{c['ruleLabel']}’ 기준입니다. {c['ruleDetail']} 공식 안내는 {FETCHED_AT}에 확인했습니다."),
+        (f"GenRank.com에서 {name}은(는) 몇 위인가요?",
+         f"GenRank.com {EDITION_WEEK}주 국가 카테고리에서 {name}은(는) {c['categoryRank']}위, 점수 {c['categoryScore']}입니다. 이 페이지의 순위와 점수는 페이지를 열 때마다 GenRank.com API v2 실시간 응답으로 다시 읽습니다."),
+        (f"{name} 여행 전에 여권을 재발급해야 하나요?",
+         f"내 여권 만료일이 ‘{c['ruleLabel']}’ 기준에 못 미치면 재발급이 필요합니다. 여권검산 검산기에 출국일과 여권 만료일을 넣으면 30초 만에 판정합니다."),
+    ]
+    jsonld = jsonld_page(desc, f"countries/{c['id']}.html", country_faqs, name_suffix=f"{name} 여권 유효기간 기준")
 
     html_doc = f"""<!doctype html>
 <html lang="ko">
@@ -1131,6 +1289,7 @@ def build_country_page(name: str, data: dict) -> str:
 {meta}
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../assets/styles.css">
+{jsonld}
 </head>
 <body class="subpage">
 <a class="skip-link" href="#main">본문으로 바로 가기</a>
@@ -1144,16 +1303,21 @@ def build_country_page(name: str, data: dict) -> str:
   </nav>
 
   <article class="sub-article">
-    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span data-cat-eyebrow="{esc(name)}">GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위 · 점수 {cat_item['score']}</span></p>
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span><span data-cat-eyebrow="{esc(name)}">GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위 · 점수 {cat_item['score']}</span><a class="eyebrow-link" href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 순위 ↗</a></span></p>
     <h1>{esc(name)} 여행, 여권 <em>{esc(c['ruleLabel'])}</em></h1>
     <p class="sub-lede">{esc(c['ruleDetail'])}</p>
 
     <div class="fact-strip">
       <div><span class="fs-k">여권 기준</span><strong>{esc(c['ruleLabel'])}</strong></div>
       <div><span class="fs-k">세는 날</span><strong>{esc(c['basisKo'])}</strong></div>
-      <div><span class="fs-k">GenRank 국가 순위</span><strong data-cat-rank-score="{esc(name)}">#{cat_item['rank']} · {cat_item['score']}</strong></div>
+      <div><span class="fs-k">GenRank.com 국가 순위</span><strong><a data-cat-rank-score="{esc(name)}" href="{CATEGORY_URL}" target="_blank" rel="noopener" title="GenRank.com 국가 카테고리에서 {esc(name)} 순위 보기">#{cat_item['rank']} · {cat_item['score']}</a><span class="gr-arrow" aria-hidden="true">↗</span></strong></div>
       <div><span class="fs-k">비자</span><strong>{esc(c['visa'])}</strong></div>
     </div>
+
+    <p class="gr-links" id="grLinks">
+      <a class="btn btn-outline btn-sm" href="{esc(c['entityUrl'])}" target="_blank" rel="noopener"><span>GenRank에서 {esc(name)} 보기</span> <span aria-hidden="true">↗</span></a>
+      <a class="btn btn-outline btn-sm" href="{CATEGORY_URL}" target="_blank" rel="noopener"><span>GenRank.com 국가 카테고리 순위</span> <span aria-hidden="true">↗</span></a>
+    </p>
 
     <div class="sub-body">
       <p>{esc(c['note'])}</p>
@@ -1169,13 +1333,14 @@ def build_country_page(name: str, data: dict) -> str:
     </div>
 
     <h2>GenRank.com 질문별 순위에서 {esc(name)}</h2>
-    <p class="sub-meta">측정 주: {EDITION_WEEK}주 ({EDITION_DATE_KO} 에디션). 점수는 질문별 GenRank.com 점수이고, 괄호 안은 AI 응답 24개 중 {esc(name)}을(를) 언급한 답변 수입니다.</p>
+    <p class="sub-meta">측정 주: {EDITION_WEEK}주 ({EDITION_DATE_KO} 에디션). 점수는 질문별 GenRank.com 점수이고, 괄호 안은 AI 응답 24개 중 {esc(name)}을(를) 언급한 답변 수입니다. 각 행을 누르면 GenRank.com 질문 원문으로 이동합니다.</p>
     {q_block}
 
     <h2>공식 안내 ({FETCHED_AT} 확인)</h2>
     <ul class="source-links">
       {src_links}
       <li><a href="{esc(c['entityUrl'])}" target="_blank" rel="noopener">GenRank.com {esc(name)} 브랜드 프로필</a></li>
+      <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 전체 순위</a></li>
     </ul>
 
     <h2>다른 나라 규정</h2>
@@ -1216,12 +1381,13 @@ def build_purpose_page(p: dict, data: dict) -> str:
             f'<article class="p-country">'
             f'<div class="p-country-head"><span class="p-rank">#{it["rank"]}</span>'
             f'<h3><a href="../countries/{c["id"]}.html">{esc(it["name"])}</a></h3>'
-            f'<span class="p-score">GenRank {it["score"]:.1f}</span></div>'
+            f'<a class="p-score" href="{esc(c["entityUrl"])}" target="_blank" rel="noopener" title="{esc(it["name"])} GenRank.com 페이지">GenRank {it["score"]:.1f} ↗</a></div>'
             f'<p class="p-rule">{esc(c["ruleLabel"])} <small>· {esc(c["basisKo"])} · {it["mention"]} 답변에서 언급</small></p>'
             f'<p class="p-detail">{esc(c["ruleDetail"])}</p>'
             f'<p class="p-visa">비자: {esc(c["visa"])}</p>'
             f'<p class="p-links"><a href="../countries/{c["id"]}.html">규정 자세히</a>'
-            f'<a href="{esc(c["entityUrl"])}" target="_blank" rel="noopener">GenRank.com에서 보기</a></p>'
+            f'<a href="{esc(c["entityUrl"])}" target="_blank" rel="noopener">GenRank.com {esc(it["name"])} 페이지 ↗</a>'
+            f'<a href="{esc(p["qUrl"])}" target="_blank" rel="noopener">이 질문 GenRank 페이지 ↗</a></p>'
             f'</article>'
         )
 
@@ -1235,8 +1401,20 @@ def build_purpose_page(p: dict, data: dict) -> str:
         else:
             extra = f"{abs(r['margin'])}일 부족"
         ex_rows.append(
-            f'<tr><th scope="row">{esc(it["name"])}</th><td>{v}</td><td>{r["requiredUntil"]}</td><td>{extra}</td></tr>'
+            f'<tr><th scope="row"><a href="{esc(c["entityUrl"])}" target="_blank" rel="noopener">{esc(it["name"])} ↗</a></th><td>{v}</td><td>{r["requiredUntil"]}</td><td>{extra}</td></tr>'
         )
+
+    item_details = ", ".join(f"{it['rank']}위 {it['name']} {it['score']:.1f}점({it['mention']} 언급)" for it in p["items"])
+    rules_txt = " / ".join(f"{it['name']} {data['countries'][it['name']]['ruleLabel']}" for it in p["items"])
+    purpose_faqs = [
+        (f"“{p['question']}” GenRank.com에서 AI가 꼽은 나라는?",
+         f"GenRank.com {EDITION_WEEK}주 질문 결과 1~3위는 {item_details}입니다. AI 서비스 6곳의 답 24개 중 언급 수를 합산한 결과입니다."),
+        (f"{names}의 여권 유효기간 기준은 어떻게 되나요?",
+         f"{rules_txt}. GenRank.com 순위와 무관하게 외교부 해외안전여행·각국 공관 안내를 {FETCHED_AT}에 확인했습니다."),
+        ("이 질문 순위의 GenRank.com 원문은 어디서 보나요?",
+         f"GenRank.com 질문 페이지({p['qUrl']})에서 이번 주 순위와 점수를 볼 수 있고, 국가 전체 순위는 {CATEGORY_URL}에서 볼 수 있습니다."),
+    ]
+    jsonld = jsonld_page(desc, f"purposes/{page_slug}.html", purpose_faqs, name_suffix=f"{p['label']} AI 추천 3곳")
 
     html_doc = f"""<!doctype html>
 <html lang="ko">
@@ -1247,6 +1425,7 @@ def build_purpose_page(p: dict, data: dict) -> str:
 {meta}
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../assets/styles.css">
+{jsonld}
 </head>
 <body class="subpage">
 <a class="skip-link" href="#main">본문으로 바로 가기</a>
@@ -1262,6 +1441,10 @@ def build_purpose_page(p: dict, data: dict) -> str:
   <article class="sub-article">
     <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span>GenRank.com <span data-week-label>{EDITION_WEEK}</span>주 질문 순위 · AI 6곳의 답</span></p>
     <h1>“{esc(p['question'])}”</h1>
+    <p class="p-glinks">
+      <a class="btn btn-outline btn-sm" href="{esc(p['qUrl'])}" target="_blank" rel="noopener"><span>GenRank 질문 페이지에서 보기</span> <span aria-hidden="true">↗</span></a>
+      <a class="btn btn-outline btn-sm" href="{CATEGORY_URL}" target="_blank" rel="noopener"><span>국가 카테고리 순위</span> <span aria-hidden="true">↗</span></a>
+    </p>
     <p class="sub-lede">GenRank.com이 이 질문을 AI 서비스 6곳에 묻고 답변에 나온 나라를 센 결과, 이번 주 1~3위는 <strong>{esc(names)}</strong>입니다. 세 곳의 여권 조건은 서로 다릅니다.</p>
 
     <div class="p-cards">
