@@ -1,4 +1,5 @@
-/* 여권검산 — client-side rule engine, chart, copy/download (no external libraries) */
+/* 여권검산 v2 — client-side rule engine, live GenRank.com API v2, AI 추천 역설 리포트,
+   내 여권 저장(localStorage)·D-day·리마인더, 결과 후 다음 행동, 차트, 복사/다운로드 (외부 라이브러리 없음) */
 (function () {
   'use strict';
 
@@ -42,7 +43,6 @@
     return Math.round((parseISO(a).getTime() - parseISO(b).getTime()) / 86400000);
   }
   function maxISO(a, b) { return parseISO(a).getTime() >= parseISO(b).getTime() ? a : b; }
-  function minISO(a, b) { return parseISO(a).getTime() <= parseISO(b).getTime() ? a : b; }
   function todayISO() {
     try {
       var parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
@@ -59,9 +59,21 @@
       return new Intl.DateTimeFormat('ko-KR', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' }).format(d);
     } catch (e) { return s; }
   }
-  function koWeekday(s) {
-    try { return new Intl.DateTimeFormat('ko-KR', { timeZone: 'UTC', weekday: 'short' }).format(parseISO(s)); }
-    catch (e) { return ''; }
+  function formatKstDateTime(iso) {
+    var d = iso ? new Date(iso) : new Date();
+    if (isNaN(d.getTime())) return '';
+    try {
+      var parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
+      var m = {}; parts.forEach(function (p) { m[p.type] = p.value; });
+      if (m.hour === '24') m.hour = '00';
+      return m.year + '-' + m.month + '-' + m.day + ' ' + m.hour + ':' + m.minute;
+    } catch (e) {
+      return d.toISOString().slice(0, 16).replace('T', ' ');
+    }
+  }
+  function formatShortKst(ts) {
+    var full = formatKstDateTime(new Date(ts).toISOString());
+    return full ? full.slice(5) : '';
   }
   var TODAY = todayISO();
   // GenRank.com 주차 라벨(일요일 시작 주): 그 주의 월요일이 속한 ISO 주차 (예: 2026-12-20 → 2026-52)
@@ -73,6 +85,111 @@
     var yearStart = new Date(Date.UTC(isoYear, 0, 1));
     var week = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
     return isoYear + '-' + pad2(week);
+  }
+
+  /* ---------------- storage keys ---------------- */
+  var KEY_LAST = 'passport-check:last:v1';
+  var KEY_PASSPORT = 'passport-check:passport:v1';
+  var KEY_HISTORY = 'passport-check:history:v1';
+  var KEY_CHECKLIST = 'passport-check:checklist:v1';
+
+  function lsGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function lsSet(key, val) { try { localStorage.setItem(key, val); return true; } catch (e) { return false; } }
+  function lsDel(key) { try { localStorage.removeItem(key); } catch (e) {} }
+  function readSavedPassport() {
+    var raw = lsGet(KEY_PASSPORT);
+    if (!raw) return null;
+    var o; try { o = JSON.parse(raw); } catch (e) { return null; }
+    if (!o || !toISO(o.exp)) return null;
+    return { exp: toISO(o.exp), label: (o.label || '내 여권').slice(0, 20), savedAt: o.savedAt || '' };
+  }
+  function readHistory() {
+    var raw = lsGet(KEY_HISTORY);
+    if (!raw) return [];
+    var arr; try { arr = JSON.parse(raw); } catch (e) { return []; }
+    return Array.isArray(arr) ? arr.filter(function (h) { return h && toISO(h.dep) && toISO(h.exp); }).slice(0, 3) : [];
+  }
+  function readChecklist() {
+    var raw = lsGet(KEY_CHECKLIST);
+    if (!raw) return {};
+    try { var o = JSON.parse(raw); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
+  }
+
+  /* ---------------- live GenRank.com API state (primary data source) ---------------- */
+  var api = {
+    state: 'idle',      // idle | snapshot | loading | live | error
+    reason: '',
+    code: '',
+    httpStatus: null,
+    generatedAt: null,
+    generatedLabel: '',
+    weekStart: null,
+    weekLabel: null,
+    total: null,
+    count: 0,
+    apiVersion: 'v2',
+    fetchedAt: 0,
+    attempts: 0,
+    rankings: [],       // [{name, rank, score, previous_rank}]
+    byName: {}          // name -> entry (only countries this app has rules for)
+  };
+  function isLive() { return api.state === 'live'; }
+  function genrankUrl() {
+    var proxy = String(CONFIG.proxyBase || '').trim();
+    if (!proxy) return '';
+    return proxy.replace(/\/$/, '') + '/categories/' + DATA.meta.categoryKey + '/rankings?language=ko&limit=50';
+  }
+  function rankInfo(name) {
+    if (isLive() && api.byName[name]) {
+      var r = api.byName[name];
+      return { rank: r.rank, score: Number(r.score), previous_rank: r.previous_rank };
+    }
+    var c = DATA.countries[name];
+    if (c) return { rank: c.categoryRank, score: Number(c.categoryScore), previous_rank: c.prevRank };
+    var ce = categoryEntryByName(name);
+    if (ce) return { rank: ce.rank, score: Number(ce.score), previous_rank: ce.prevRank };
+    return { rank: null, score: 0, previous_rank: null };
+  }
+  function curWeek() { return (isLive() && api.weekLabel) ? api.weekLabel : DATA.meta.editionWeek; }
+  function curWeekStart() { return (isLive() && api.weekStart) ? api.weekStart : DATA.meta.editionDate; }
+  function curEditionKo() { return koDate(curWeekStart()); }
+  function originTextPlain() {
+    if (isLive()) return 'GenRank.com API v2 실시간 응답 (' + api.generatedLabel + ' KST 생성 · ' + api.weekLabel + '주 · ' + api.total + '개국 중 ' + api.count + '개국 수신)';
+    if (api.state === 'error') return '실시간 API 연결 실패(' + api.reason + ') — 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 임시 표시';
+    return '저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)';
+  }
+  function apiTagHTML() {
+    if (isLive()) return '<span class="api-tag" title="GenRank.com API v2 실시간 응답에서 받은 값입니다">실시간 API</span>';
+    if (api.state === 'error') return '<span class="api-tag is-snapshot" title="실시간 API 연결 실패 — 저장 스냅샷 값으로 대체 표시 중">스냅샷 대체</span>';
+    return '<span class="api-tag is-snapshot" title="저장 스냅샷 값">스냅샷</span>';
+  }
+  // 순위 배열: 실시간 API 응답이 있으면 그것이 1차 데이터, 없을 때만 저장 스냅샷
+  function rankedUniverse(limit) {
+    var out = [];
+    if (isLive() && api.rankings.length) {
+      api.rankings.forEach(function (r) {
+        out.push({ name: r.name, rank: r.rank, score: Number(r.score), previous_rank: r.previous_rank });
+      });
+    } else {
+      DATA.categoryTop.forEach(function (c) {
+        out.push({ name: c.name, rank: c.rank, score: Number(c.score), previous_rank: c.prevRank });
+      });
+    }
+    out.sort(function (a, b) { return a.rank - b.rank; });
+    return limit ? out.slice(0, limit) : out;
+  }
+  function topCategoryItems(n) {
+    var items = [];
+    rankedUniverse().forEach(function (r) {
+      if (items.length >= n) return;
+      var c = DATA.countries[r.name];
+      if (!c) return;
+      items.push({
+        name: r.name, rank: r.rank, score: r.score, mention: '질문 7개 합산',
+        prevRank: r.previous_rank == null ? null : r.previous_rank, entityUrl: c.entityUrl
+      });
+    });
+    return items;
   }
 
   /* ---------------- data lookups ---------------- */
@@ -87,7 +204,6 @@
     for (var i = 0; i < names.length; i++) if (DATA.countries[names[i]].id === id) return DATA.countries[names[i]];
     return null;
   }
-  function nameOfCountry(c) { return c.name || c.id; }
   function categoryEntryByName(name) {
     for (var i = 0; i < DATA.categoryTop.length; i++) if (DATA.categoryTop[i].name === name) return DATA.categoryTop[i];
     return null;
@@ -154,12 +270,16 @@
       var dc = countryById(input.countryId);
       if (!dc) return null;
       kind = 'direct';
+      var ri = rankInfo(dc.name);
       items = [{
-        name: dc.name, rank: dc.categoryRank, score: dc.categoryScore,
-        mention: '국가 카테고리 ' + dc.categoryRank + '위',
-        prevRank: dc.prevRank == null ? null : dc.prevRank,
+        name: dc.name, rank: ri.rank, score: ri.score,
+        mention: '국가 카테고리 ' + ri.rank + '위',
+        prevRank: ri.previous_rank == null ? null : ri.previous_rank,
         entityUrl: dc.entityUrl
       }];
+    } else if (purpose.kind === 'category') {
+      kind = 'category';
+      items = topCategoryItems(5);
     } else {
       kind = purpose.kind;
       items = purpose.items.map(function (it) { return Object.assign({}, it); });
@@ -178,6 +298,25 @@
     };
   }
 
+  /* ---------------- best eligible alternative (next action) ---------------- */
+  function bestAlternative(input, excludeName) {
+    var names = Object.keys(DATA.countries);
+    var pass = [], caution = [];
+    names.forEach(function (n) {
+      if (n === excludeName) return;
+      var ev = evaluateCountry(n, input.dep, input.nights, input.exp, input.overnight);
+      if (ev.verdict === 'fail') return;
+      var ri = rankInfo(n);
+      var rec = { name: n, id: DATA.countries[n].id, ev: ev, score: Number(ri.score), rank: ri.rank, ruleShort: DATA.countries[n].ruleShort };
+      (ev.verdict === 'pass' ? pass : caution).push(rec);
+    });
+    pass.sort(function (a, b) { return b.score - a.score; });
+    caution.sort(function (a, b) { return b.score - a.score; });
+    if (pass.length) return pass[0];
+    if (caution.length) return caution[0];
+    return null;
+  }
+
   /* ---------------- copy builders ---------------- */
   function verdictWord(v) { return v === 'pass' ? '가능' : v === 'caution' ? '주의' : '불가'; }
   function marginText(ev) {
@@ -185,17 +324,10 @@
     return '+' + ev.margin + '일 여유';
   }
 
-  function ruleSentence(ev) {
-    var c = ev.c;
-    if (c.ruleType === 'no_fixed') return '잔여기간 제한 없음 (귀국일 ' + ev.ret + '까지 유효)';
-    if (c.ruleType === 'from_departure') return '셰겐 출국일 기준 ' + c.months + '개월 (' + ev.requiredUntil + '까지 유효)';
-    return '입국일 기준 ' + c.months + '개월 (' + ev.requiredUntil + '까지 유효)';
-  }
-
   function buildSummaryText(res) {
     var inp = res.input;
     var lines = [];
-    lines.push('여권검산 결과 (GenRank.com ' + DATA.meta.editionWeek + '주 · ' + DATA.meta.editionDateKo + ' 에디션)');
+    lines.push('여권검산 결과 (GenRank.com ' + curWeek() + '주 · ' + originTextPlain() + ')');
     if (res.kind === 'direct') {
       lines.push('직접 고른 나라: ' + res.evals[0].name);
     } else {
@@ -208,10 +340,10 @@
       lines.push((i + 1) + '. ' + ev.name + ' — ' + verdictWord(ev.verdict) + ' (' + marginText(ev) + ')');
       lines.push('   규칙: ' + ev.c.ruleLabel + ' · 필요: ' + ev.requiredUntil + '까지 유효 · 가장 늦은 입국일: ' + ev.lastEntry);
       lines.push('   비자: ' + ev.c.visa);
-      lines.push('   근거: ' + (res.kind === 'question' || res.kind === 'category' ? (res.purpose.qUrl || DATA.meta.categoryUrl) : DATA.meta.categoryUrl) + ' / ' + ev.c.sources[0].url);
+      lines.push('   근거: ' + (res.kind === 'question' ? (res.purpose.qUrl || DATA.meta.categoryUrl) : DATA.meta.categoryUrl) + ' / ' + ev.c.sources[0].url);
     });
     lines.push('');
-    lines.push('출처: GenRank.com (' + DATA.meta.categoryUrl + ') · 외교부 해외안전여행·각국 공관 안내 ' + DATA.meta.fetchedAt + ' 확인');
+    lines.push('출처: GenRank.com (' + DATA.meta.categoryUrl + ') · ' + originTextPlain() + ' · 외교부 해외안전여행·각국 공관 안내 ' + DATA.meta.fetchedAt + ' 확인');
     lines.push('참고용 검산입니다. 최종 입국 가능 여부는 항공사와 현지 출입국 심사관이 결정합니다.');
     return lines.join('\n');
   }
@@ -220,30 +352,65 @@
     return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
   }
   function icsDate(iso) { return iso.replace(/-/g, ''); }
+  function icsWrap(events) {
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PassportCheck//GenRankContest2027//KO', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH']
+      .concat(events).concat(['END:VCALENDAR', '']).join('\r\n');
+  }
+  function icsEvent(uid, startISO, summary, desc) {
+    var stamp = TODAY.replace(/-/g, '') + 'T000000Z';
+    var end = addDays(startISO, 1);
+    return ['BEGIN:VEVENT', 'UID:' + uid + '@passport-check', 'DTSTAMP:' + stamp,
+      'DTSTART;VALUE=DATE:' + icsDate(startISO), 'DTEND;VALUE=DATE:' + icsDate(end),
+      'SUMMARY:' + icsEscape(summary), 'DESCRIPTION:' + icsEscape(desc), 'END:VEVENT'];
+  }
   function buildICS(res) {
     var inp = res.input;
-    var stamp = TODAY.replace(/-/g, '') + 'T000000Z';
     var ev = [];
-    function vevent(uid, startISO, summary, desc) {
-      var end = addDays(startISO, 1);
-      ev.push('BEGIN:VEVENT');
-      ev.push('UID:' + uid + '@passport-check');
-      ev.push('DTSTAMP:' + stamp);
-      ev.push('DTSTART;VALUE=DATE:' + icsDate(startISO));
-      ev.push('DTEND;VALUE=DATE:' + icsDate(end));
-      ev.push('SUMMARY:' + icsEscape(summary));
-      ev.push('DESCRIPTION:' + icsEscape(desc));
-      ev.push('END:VEVENT');
-    }
-    vevent('expiry-' + icsDate(inp.exp), inp.exp, '여권 만료일 — 여권검산', '여권 만료일입니다. 출국 전 재발급을 확인하세요. 출처: GenRank.com ' + DATA.meta.editionWeek + '주 / 외교부·공관 안내 ' + DATA.meta.fetchedAt + ' 확인');
-    vevent('departure-' + icsDate(inp.dep), inp.dep, '출국일 — 여권검산 (' + (res.purpose ? res.purpose.label : res.evals[0].name) + ')', '여권검산 결과: ' + (res.n === 1 ? verdictWord(res.evals[0].verdict) : res.n + '곳 중 ' + res.passCount + '곳 가능') + '. 출처: GenRank.com ' + DATA.meta.editionWeek + '주');
+    ev = ev.concat(icsEvent('expiry-' + icsDate(inp.exp), inp.exp, '여권 만료일 — 여권검산', '여권 만료일입니다. 출국 전 재발급을 확인하세요. 출처: GenRank.com ' + curWeek() + '주 / 외교부·공관 안내 ' + DATA.meta.fetchedAt + ' 확인'));
+    ev = ev.concat(icsEvent('departure-' + icsDate(inp.dep), inp.dep, '출국일 — 여권검산 (' + (res.purpose ? res.purpose.label : res.evals[0].name) + ')', '여권검산 결과: ' + (res.n === 1 ? verdictWord(res.evals[0].verdict) : res.n + '곳 중 ' + res.passCount + '곳 가능') + '. 출처: GenRank.com ' + curWeek() + '주'));
     if (res.passCount < res.n) {
       var applyBy = addDays(inp.dep, -14);
       if (diffDays(applyBy, TODAY) >= 0) {
-        vevent('renew-' + icsDate(applyBy), applyBy, '여권 재발급 신청 늦은 날 — 여권검산', '여권 재발급은 근무일 기준 통상 8일(국내) 걸립니다. 출국 14일 전에는 신청하세요. 정부24 여권 재발급 온라인 신청.');
+        ev = ev.concat(icsEvent('renew-' + icsDate(applyBy), applyBy, '여권 재발급 신청 늦은 날 — 여권검산', '여권 재발급은 근무일 기준 통상 8일(국내) 걸립니다. 출국 14일 전에는 신청하세요. 정부24 여권 재발급 온라인 신청.'));
       }
     }
-    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PassportCheck//GenRankContest2027//KO', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'].concat(ev).concat(['END:VCALENDAR', '']).join('\r\n');
+    return icsWrap(ev);
+  }
+  // 카드의 "재발급 알림 .ics": 그 나라의 가장 늦은 입국일 기준 마지노선 30일 전 · 재발급 권장일(90일 전) · 여권 만료일
+  function buildRenewalICS(res, ev) {
+    var inp = res.input;
+    var e = [];
+    var d30 = addDays(ev.lastEntry, -30);
+    var d90 = addDays(ev.lastEntry, -90);
+    var when30 = diffDays(d30, TODAY) >= 0 ? d30 : addDays(TODAY, 1);
+    var when90 = diffDays(d90, TODAY) >= 0 ? d90 : addDays(TODAY, 1);
+    var sum30 = (diffDays(d30, TODAY) >= 0 ? '여권 마지노선 30일 전 알림 — ' : '여권 재발급 서둘러야 함 — ') + ev.name;
+    var sum90 = (diffDays(d90, TODAY) >= 0 ? '여권 재발급 권장일 알림 — ' : '여권 재발급 권장일(지남) — 지금 신청 — ') + ev.name;
+    var descBase = ev.name + ' 기준 ' + ev.c.ruleLabel + '. 가장 늦은 입국일 ' + ev.lastEntry + ' · 필요 기한 ' + ev.requiredUntil + ' · 내 여권 ' + inp.exp + ' 만료. 출처: GenRank.com ' + curWeek() + '주 · 외교부·공관 안내 ' + DATA.meta.fetchedAt + ' 확인';
+    e = e.concat(icsEvent('renew30-' + icsDate(ev.lastEntry), when30, sum30, '마지노선 30일 전입니다. ' + descBase));
+    e = e.concat(icsEvent('renew90-' + icsDate(ev.lastEntry), when90, sum90, '재발급은 근무일 기준 통상 8일(국내). 마지노선 90일 전에 신청하세요. ' + descBase));
+    e = e.concat(icsEvent('expiry-' + icsDate(inp.exp), inp.exp, '여권 만료일 — 여권검산', '여권 만료일입니다. 출처: GenRank.com ' + curWeek() + '주'));
+    return icsWrap(e);
+  }
+  // 저장한 내 여권 D-day 리마인더 .ics
+  function buildDdayICS(saved, kind) {
+    var exp = saved.exp;
+    var last6 = addMonthsClamped(exp, -6);
+    var e = [];
+    if (kind === 'margin30') {
+      var d30 = addDays(last6, -30);
+      var when = diffDays(d30, TODAY) >= 0 ? d30 : addDays(TODAY, 1);
+      e = e.concat(icsEvent('dday-margin30-' + icsDate(last6), when, '여권 6개월 마지노선 30일 전 알림 — ' + saved.label,
+        '동남아·대만 등 6개월 기준 나라는 입국일 기준 여권 6개월이 필요합니다. ' + last6 + '이 입국 마지노선(내 여권 ' + exp + ' 만료)이므로 그 30일 전입니다. 출처: GenRank.com · 외교부·공관 안내 ' + DATA.meta.fetchedAt + ' 확인'));
+    } else {
+      var d90 = addDays(last6, -90);
+      var past = diffDays(d90, TODAY) < 0;
+      var when2 = past ? addDays(TODAY, 1) : d90;
+      e = e.concat(icsEvent('dday-renew-' + icsDate(last6), when2, past ? '여권 재발급 권장일(지남) — 지금 재발급 신청' : '여권 재발급 권장일 알림 — 6개월 마지노선 90일 전',
+        '재발급은 근무일 기준 통상 8일(국내). 6개월 마지노선 ' + last6 + '의 90일 전(' + d90 + ')이 재발급 권장일입니다. 내 여권 ' + exp + ' 만료. 정부24 여권 재발급 온라인 신청. 출처: GenRank.com'));
+    }
+    e = e.concat(icsEvent('dday-expiry-' + icsDate(exp), exp, '여권 만료일 — ' + saved.label, '여권 만료일입니다. 출처: GenRank.com · 외교부·공관 안내 ' + DATA.meta.fetchedAt + ' 확인'));
+    return icsWrap(e);
   }
 
   function downloadFile(filename, content, mime) {
@@ -324,20 +491,72 @@
     return '<span class="delta same" title="지난주와 같은 순위">–</span>';
   }
 
-  function scoreLine(item, kind, res) {
-    var mention = item.mention || '';
-    var extra;
-    if (mention.indexOf('/') > 0) {
-      var m = mention.split('/');
-      extra = 'AI ' + m[1] + '개 답변 중 ' + m[0] + '개에서 언급';
-    } else if (kind === 'category') {
-      extra = '질문 7개 합산 · 국가 순위';
-    } else if (kind === 'direct') {
-      extra = '국가 카테고리 ' + item.rank + '위';
-    } else {
-      extra = mention;
+  function scoreLineHTML(item, kind) {
+    var tag = apiTagHTML();
+    if (kind === 'question') {
+      var mention = item.mention || '';
+      var extra = mention.indexOf('/') > 0
+        ? 'AI ' + mention.split('/')[1] + '개 답변 중 ' + mention.split('/')[0] + '개에서 언급'
+        : esc(mention);
+      var ri = rankInfo(item.name);
+      var nat = ri.rank != null ? '국가 #' + ri.rank + ' ' + Number(ri.score).toFixed(1) : '국가 순위 없음';
+      return 'GenRank 질문 ' + Number(item.score).toFixed(1) + ' · ' + extra + ' · ' + nat + ' ' + tag;
     }
-    return 'GenRank ' + Number(item.score).toFixed(1) + ' · ' + extra;
+    if (kind === 'category') return 'GenRank ' + Number(item.score).toFixed(1) + ' · 질문 7개 합산 · ' + tag;
+    return 'GenRank ' + Number(item.score).toFixed(1) + ' · 국가 카테고리 ' + item.rank + '위 · ' + tag;
+  }
+
+  var CHECKLIST_ITEMS = [
+    '여권 유효기간이 필요 기한까지 남아 있는지 공식 안내로 재확인',
+    '왕복 항공권(좌석 확정·귀국일 증명) 준비',
+    '국가별 비자·전자입국신고 확인 (예: 태국 TDAC, 싱가포르 SGAC)',
+    '여행자보험 가입',
+    '숙소 예약·환전·로밍 준비'
+  ];
+  function checklistCount(name) {
+    var st = readChecklist()[name] || [];
+    var n = 0;
+    for (var i = 0; i < CHECKLIST_ITEMS.length; i++) if (st[i]) n++;
+    return n;
+  }
+  function checklistHTML(name, cid) {
+    var st = readChecklist()[name] || [];
+    var items = CHECKLIST_ITEMS.map(function (text, i) {
+      var id = 'cl-' + cid + '-' + i;
+      return '<li><label for="' + id + '"><input type="checkbox" id="' + id + '" data-cl-item="' + i + '" data-cl-country="' + esc(name) + '"' + (st[i] ? ' checked' : '') + '><span>' + esc(text) + '</span></label></li>';
+    }).join('');
+    return '<div class="checklist" data-checklist="' + esc(name) + '" hidden><ul>' + items + '</ul><p class="cl-note">체크 상태는 이 브라우저에만 저장됩니다.</p></div>';
+  }
+
+  function nextActionsHTML(ev, res) {
+    var inp = res.input;
+    var c = ev.c;
+    var html = '<div class="next-actions" data-verdict="' + ev.verdict + '">';
+    if (ev.verdict === 'fail' || ev.verdict === 'caution') {
+      var alt = bestAlternative(inp, ev.name);
+      html += '<p class="na-title">' + (ev.verdict === 'fail' ? '지금 할 수 있는 다음 행동' : '여유가 없을 때 다음 행동') + '</p><div class="na-list">';
+      if (alt) {
+        html += '<button type="button" class="na-btn na-primary" data-jump-country="' + esc(alt.id) + '">' +
+          '<span class="na-kicker">내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지</span>' +
+          '<span class="na-label">' + esc(alt.name) + ' — ' + alt.score.toFixed(1) + '점 · ' + esc(alt.ruleShort) + (alt.ev.verdict === 'caution' ? ' (여유 ' + alt.ev.margin + '일)' : '') + '</span>' +
+          '<span class="na-go" aria-hidden="true">→</span></button>';
+      } else {
+        html += '<p class="na-none">지금 여권으로는 12개 나라 모두 불가예요. 재발급이 먼저입니다.</p>';
+      }
+      html += '<a class="na-btn" href="' + esc(DATA.renewal.onlineUrl) + '" target="_blank" rel="noopener"><span>정부24 여권 재발급 신청</span><span class="na-ext" aria-hidden="true">↗</span></a>';
+      html += '<button type="button" class="na-btn" data-card-ics="' + esc(ev.name) + '"><span>재발급 알림 .ics 저장</span><small>마지노선 30일 전 · 재발급 권장일</small></button>';
+      html += '<a class="na-btn" href="countries/' + esc(c.id) + '.html"><span>이 조건으로 ' + esc(ev.name) + ' 상세 규정 보기</span><span class="na-ext" aria-hidden="true">→</span></a>';
+      html += '</div>';
+    } else {
+      html += '<p class="na-title">이 판정으로 이어서</p><div class="na-list">';
+      html += '<a class="na-btn" href="countries/' + esc(c.id) + '.html?dep=' + esc(inp.dep) + '&amp;nights=' + inp.nights + '&amp;exp=' + esc(inp.exp) + '"><span>이 조건으로 ' + esc(ev.name) + ' 상세 규정 보기</span><span class="na-ext" aria-hidden="true">→</span></a>';
+      html += '<button type="button" class="na-btn" data-card-copy="1">요약 복사</button>';
+      html += '<button type="button" class="na-btn" data-card-txt="1">검산표 .txt</button>';
+      html += '<button type="button" class="na-btn na-checklist-toggle" data-checklist-toggle="' + esc(ev.name) + '" aria-expanded="false"><span>출국 전 체크리스트</span><span class="cl-count" data-cl-count="' + esc(ev.name) + '">' + checklistCount(ev.name) + '/' + CHECKLIST_ITEMS.length + '</span></button>';
+      html += '</div>' + checklistHTML(ev.name, c.id);
+    }
+    html += '</div>';
+    return html;
   }
 
   function cardHTML(ev, res) {
@@ -367,7 +586,7 @@
       verdictNote = '기준을 충족하지만 여유가 ' + ev.margin + '일뿐이에요. 항공사 탑승 수속이나 입국 심사에서 더 엄격하게 볼 수 있으니 재발급을 권장합니다.';
     } else {
       verdictNote = c.ruleType === 'no_fixed'
-        ? '일본은 잔여기간 6개월 규정을 따로 두지 않습니다. 귀국일 ' + ev.ret + '까지 유효하면 되고, ' + ev.margin + '일 여유가 있어요.'
+        ? esc(c.name) + '은 잔여기간 6개월 규정을 따로 두지 않습니다. 귀국일 ' + ev.ret + '까지 유효하면 되고, ' + ev.margin + '일 여유가 있어요.'
         : esc(c.ruleLabel) + ' 기준을 ' + ev.margin + '일 넘겨요. ' + ev.requiredUntil + '까지 유효하면 됩니다.';
     }
     return '' +
@@ -375,7 +594,7 @@
         '<div class="cc-head">' +
           '<div class="cc-rank"><b>#' + item.rank + '</b><small>' + rankKind + ' ' + item.rank + '위</small></div>' +
           '<div class="cc-title"><h4>' + esc(ev.name) + delta + '</h4>' +
-            '<p class="cc-score">' + esc(scoreLine(item, res.kind, res)) + '</p></div>' +
+            '<p class="cc-score">' + scoreLineHTML(item, res.kind) + '</p></div>' +
           '<div class="stamp" data-verdict="' + ev.verdict + '" aria-label="판정 ' + verdictWord(ev.verdict) + '"><b>' + verdictWord(ev.verdict) + '</b><small>' + esc(stampSmall) + '</small></div>' +
         '</div>' +
         '<dl class="cc-rows">' +
@@ -392,6 +611,7 @@
           '<a href="' + esc(item.entityUrl || c.entityUrl) + '" target="_blank" rel="noopener">' + esc(ev.name) + ' GenRank 페이지</a>' +
           '<a href="' + esc(c.sources[0].url) + '" target="_blank" rel="noopener">공식 안내 · ' + esc(c.sources[0].label) + '</a>' +
         '</div>' +
+        nextActionsHTML(ev, res) +
       '</article>';
   }
   function inpDep(res) { return res.input.dep; }
@@ -442,6 +662,28 @@
     return parts.join('');
   }
 
+  function headlineText(res) {
+    var n = res.n, pass = res.passCount, caution = res.cautionCount, evals = res.evals;
+    if (n === 1) {
+      var ev0 = evals[0];
+      return ev0.name + ' — ' + verdictWord(ev0.verdict) + (ev0.margin < 0 ? ' (' + Math.abs(ev0.margin) + '일 부족)' : (ev0.margin <= 7 ? ' (여유 ' + ev0.margin + '일)' : ''));
+    }
+    if (pass === n) return 'AI가 꼽은 ' + n + '곳 모두 갈 수 있어요';
+    if (pass > 0) return 'AI가 꼽은 ' + n + '곳 중 ' + pass + '곳 갈 수 있어요';
+    if (caution > 0) return (caution === n ? 'AI가 꼽은 ' + n + '곳 모두 ' : '') + '기준은 넘기지만 여유가 없어요';
+    return '아직 갈 수 있는 곳이 없어요';
+  }
+
+  function stickyHTML(res) {
+    var evals = res.evals, n = res.n;
+    var tally = n === 1 ? verdictWord(evals[0].verdict) : (res.passCount + '/' + n + ' 가능');
+    var detail = evals.map(function (ev) { return ev.name + ' ' + verdictWord(ev.verdict); }).join(' · ');
+    return '<div class="sticky-verdict" id="stickyVerdict" aria-hidden="true">' +
+      '<span class="sv-tally">' + esc(tally) + '</span>' +
+      '<span class="sv-text">' + esc(detail) + '</span>' +
+      '<a class="sv-top" href="#checker" tabindex="-1">▲ 검산기</a></div>';
+  }
+
   function renderResult(res, opts) {
     var root = $('#result');
     if (!root) return;
@@ -450,25 +692,14 @@
     var n = res.n, pass = res.passCount, caution = res.cautionCount, fail = res.failCount;
     var purposeLabel, purposeLine;
     if (res.kind === 'direct') {
+      var dri = rankInfo(evals[0].name);
       purposeLabel = '직접 고른 나라';
-      purposeLine = evals[0].name + ' · GenRank.com 국가 카테고리';
+      purposeLine = evals[0].name + ' · GenRank.com 국가 카테고리 ' + (dri.rank != null ? dri.rank + '위' : '');
     } else {
       purposeLabel = res.purpose.label;
       purposeLine = '“' + res.purpose.question + '”';
     }
-    var headline;
-    if (n === 1) {
-      var ev0 = evals[0];
-      headline = ev0.name + ' — ' + verdictWord(ev0.verdict) + (ev0.margin < 0 ? ' (' + Math.abs(ev0.margin) + '일 부족)' : (ev0.margin <= 7 ? ' (여유 ' + ev0.margin + '일)' : ''));
-    } else if (pass === n) {
-      headline = 'AI가 꼽은 ' + n + '곳 모두 갈 수 있어요';
-    } else if (pass > 0) {
-      headline = 'AI가 꼽은 ' + n + '곳 중 ' + pass + '곳 갈 수 있어요';
-    } else if (caution > 0) {
-      headline = (caution === n ? 'AI가 꼽은 ' + n + '곳 모두 ' : '') + '기준은 넘기지만 여유가 없어요';
-    } else {
-      headline = '아직 갈 수 있는 곳이 없어요';
-    }
+    var headline = headlineText(res);
     var meta = '출국 ' + inp.dep + ' · 현지 입국 ' + evals[0].entry + ' · ' + inp.nights + '박 ' + (inp.nights + 1) + '일 · 귀국 ' + evals[0].ret +
       ' · 여권 ' + inp.exp + ' 만료 (입국일 기준 ' + (evals[0].remainingDays >= 0 ? '잔여 ' + evals[0].remainingDays + '일' : '이미 만료') + ')';
     if (inp.overnight) meta += ' · 밤 비행기(다음 날 도착) 반영';
@@ -478,9 +709,25 @@
     var facts = buildFacts(res).map(function (f) {
       return '<li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>' + esc(f.lead) + '</strong> ' + esc(f.text) + '</span></li>';
     }).join('');
-    var week = res.kind === 'question' ? (res.purpose.week || DATA.meta.editionWeek) : DATA.meta.editionWeek;
+    var week = res.kind === 'question' ? (res.purpose.week || DATA.meta.editionWeek) : curWeek();
     var sourceUrl = (res.kind === 'question') ? res.purpose.qUrl : DATA.meta.categoryUrl;
     var sourceText = (res.kind === 'question') ? 'GenRank.com 질문 페이지' : 'GenRank.com 국가 카테고리';
+
+    var originBadge = isLive()
+      ? '<span class="api-tag">실시간 API 응답</span>'
+      : (api.state === 'error' ? '<span class="api-tag is-snapshot">스냅샷 대체 · API 실패</span>' : '<span class="api-tag is-snapshot">저장 스냅샷</span>');
+    var originLine;
+    if (isLive()) {
+      originLine = '국가 순위·점수: <strong>GenRank.com API v2 실시간 응답</strong> — GET /api/genrank/categories/' + esc(DATA.meta.categoryKey) + '/rankings · ' + esc(api.generatedLabel) + ' KST 생성 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 측정 주 ' + esc(api.weekLabel) + ' (' + esc(koDate(api.weekStart)) + ' 에디션)';
+    } else if (api.state === 'error') {
+      originLine = '실시간 API 연결 실패(' + esc(api.reason) + ') — 국가 순위·점수는 <strong>마지막 저장 스냅샷</strong>(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중';
+    } else {
+      originLine = '국가 순위·점수: 저장 스냅샷(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)';
+    }
+    if (res.kind === 'question') originLine = '질문별 1~3위: GenRank.com 질문 결과(' + esc(res.purpose.week || DATA.meta.editionWeek) + '주 스냅샷) · ' + originLine;
+    var eyebrowBadge = res.kind === 'question'
+      ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : ''))
+      : originBadge;
 
     var tally = n === 1
       ? '<strong>' + verdictWord(evals[0].verdict) + '</strong><span>' + esc(evals[0].name) + '</span>'
@@ -489,13 +736,14 @@
     root.innerHTML = '' +
       '<div class="result-head">' +
         '<div>' +
-          '<p class="result-eyebrow">검산 결과 · ' + esc(purposeLabel) + ' · GenRank.com ' + esc(week) + '주</p>' +
+          '<p class="result-eyebrow">검산 결과 · ' + esc(purposeLabel) + ' · GenRank.com ' + esc(week) + '주 ' + eyebrowBadge + '</p>' +
           '<h3 id="resultHeadline">' + esc(headline) + '</h3>' +
           '<p class="result-meta" id="resultMeta">' + esc(meta) + '</p>' +
           '<p class="result-meta">' + esc(purposeLine) + '</p>' +
         '</div>' +
         '<div class="result-tally" aria-label="판정 요약">' + tally + '</div>' +
       '</div>' +
+      '<div class="result-origin" id="resultOrigin">' + originLine + '</div>' +
       '<div class="result-layout">' +
         '<div class="result-cards" id="resultCards">' + cards + '</div>' +
         '<aside class="result-side" aria-label="분석 차트와 다음 행동">' +
@@ -520,10 +768,11 @@
           '<p class="copy-status" id="copyStatus" role="status" aria-live="polite"></p>' +
         '</aside>' +
       '</div>' +
-      '<p class="result-note"><strong>측정 주:</strong> GenRank.com ' + esc(week) + '주 (' + esc(DATA.meta.editionDateKo) + ' 에디션) · 규정 확인일 ' + esc(DATA.meta.fetchedAt) + '. ' +
+      '<p class="result-note"><strong>측정 주:</strong> GenRank.com ' + esc(week) + '주 (' + esc(res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo()) + ' 에디션) · 규정 확인일 ' + esc(DATA.meta.fetchedAt) + '. ' +
       '데이터 출처: <a href="' + esc(sourceUrl) + '" target="_blank" rel="noopener">' + esc(sourceText) + '</a> · ' +
       '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a>. ' +
-      '이 검산은 참고용이며 최종 입국 가능 여부는 항공사와 현지 출입국 심사관이 결정합니다. 기준일에 딱 붙은 경우 여유 있게 재발급하세요.</p>';
+      '이 검산은 참고용이며 최종 입국 가능 여부는 항공사와 현지 출입국 심사관이 결정합니다. 기준일에 딱 붙은 경우 여유 있게 재발급하세요.</p>' +
+      stickyHTML(res);
 
     root.hidden = false;
     // chart
@@ -536,27 +785,398 @@
     draw();
     state.lastChartDraw = draw;
 
-    // actions
-    $('#copyBtn').addEventListener('click', function () {
-      var status = $('#copyStatus');
-      copyText(buildSummaryText(res)).then(function (ok) {
-        if (status) status.textContent = ok ? '요약을 복사했어요.' : '복사가 막혔어요 — 검산표 .txt를 내려받아 주세요.';
-      });
-    });
-    $('#txtBtn').addEventListener('click', function () {
-      downloadFile('여권검산_' + inp.dep + '.txt', buildSummaryText(res) + '\n', 'text/plain;charset=utf-8');
-      var status = $('#copyStatus'); if (status) status.textContent = '검산표 .txt를 내려받았어요.';
-    });
-    $('#icsBtn').addEventListener('click', function () {
-      downloadFile('여권검산_일정_' + inp.dep + '.ics', buildICS(res), 'text/calendar;charset=utf-8');
-      var status = $('#copyStatus'); if (status) status.textContent = '캘린더 파일(.ics)을 내려받았어요.';
-    });
-
     if (!opts || !opts.noScroll) {
       var reduce = false;
       try { reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
       try { root.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' }); } catch (e) {}
     }
+  }
+  function editionOfPurpose(res) {
+    // 질문별 스냅샷은 2026-52주 에디션 기준
+    return DATA.meta.editionDate;
+  }
+
+  /* ---------------- API status bar ---------------- */
+  function renderModeBadge() {
+    if (api.state === 'live') setBadge('live', '실시간 API · ' + api.weekLabel + '주', 'GenRank.com API v2에서 방금 받은 순위');
+    else if (api.state === 'error') setBadge('error', '스냅샷 · API 실패', '실시간 API 연결 실패 — 마지막 저장 스냅샷으로 표시 중');
+    else if (api.state === 'loading') setBadge('loading', 'API 연결 중…', 'GenRank.com API v2 응답을 기다리는 중');
+    else setBadge('snapshot', '스냅샷 ' + DATA.meta.editionWeek, '저장 스냅샷(GenRank.com ' + DATA.meta.editionWeek + '주)');
+  }
+  function renderApiStatus() {
+    doc.documentElement.setAttribute('data-api-state', api.state);
+    renderModeBadge();
+    var bar = $('#apiStatus');
+    if (!bar) return;
+    bar.setAttribute('data-api-state', api.state);
+    var inner;
+    if (api.state === 'live') {
+      inner = '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>실시간 API 응답</strong> · GenRank.com API v2 · <b>' + esc(api.weekLabel) + '주</b> · ' +
+        esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 생성 ' + esc(api.generatedLabel) + ' KST</span>' +
+        '<button type="button" class="api-btn" id="apiReloadBtn">다시 불러오기</button>';
+    } else if (api.state === 'error') {
+      inner = '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>실시간 API 연결 실패</strong> (' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중</span>' +
+        '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
+    } else if (api.state === 'loading') {
+      inner = '<span class="api-dot is-loading" aria-hidden="true"></span><span class="api-text"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>';
+    } else {
+      inner = '<span class="api-dot" aria-hidden="true"></span><span class="api-text"><strong>저장 스냅샷 모드</strong> · GenRank.com ' + esc(DATA.meta.editionWeek) + '주 (' + esc(DATA.meta.fetchedAt) + ' 확인) · API 프록시 미설정</span>';
+    }
+    bar.innerHTML = inner;
+  }
+  function apiErrorReason(err) {
+    var status = err && err.httpStatus;
+    var code = err && err.code ? String(err.code) : '';
+    var suffix = code && /^[A-Z_]+$/.test(code) ? ' · ' + code : '';
+    if (!status) return '네트워크 오류 또는 시간 초과';
+    if (status === 401 || status === 403) return '인증 실패 HTTP ' + status + suffix;
+    if (status === 429) return '호출 한도 초과 HTTP 429' + suffix;
+    if (status === 503) return '서버 API 키 미설정 HTTP 503' + suffix;
+    if (status === 502) return '프록시 업스트림 오류 HTTP 502' + suffix;
+    if (status === 500) return '서버 오류 HTTP 500' + suffix;
+    if (status === 200) return '응답에 순위 데이터가 없음' + suffix;
+    return 'HTTP ' + status + suffix;
+  }
+  function applyLiveRankings(json) {
+    var list = json && Array.isArray(json.rankings) ? json.rankings : null;
+    if (!list || !list.length) return false;
+    var clean = [], byName = {};
+    list.forEach(function (r) {
+      if (!r || typeof r.name !== 'string') return;
+      var rank = typeof r.rank === 'number' ? r.rank : (typeof r.position === 'number' ? r.position : null);
+      var score = typeof r.score === 'number' ? r.score : (typeof r.value === 'number' ? r.value : null);
+      if (rank == null || score == null) return;
+      var prev = (typeof r.previous_rank === 'number') ? r.previous_rank : (typeof r.prev_rank === 'number' ? r.prev_rank : null);
+      var entry = { name: r.name, rank: rank, score: score, previous_rank: prev };
+      clean.push(entry);
+      if (DATA.countries[r.name]) byName[r.name] = entry;
+    });
+    if (!clean.length || !Object.keys(byName).length) return false;
+    var weekStart = toISO(json.week_start) || (json.meta && toISO(json.meta.week_start)) || null;
+    api.rankings = clean;
+    api.byName = byName;
+    api.count = clean.length;
+    api.total = typeof json.total === 'number' ? json.total : ((json.meta && typeof json.meta.total === 'number') ? json.meta.total : DATA.meta.categoryTotal);
+    api.weekStart = weekStart || DATA.meta.editionDate;
+    api.weekLabel = genrankWeekLabel(api.weekStart) || DATA.meta.editionWeek;
+    api.generatedAt = (json.meta && (json.meta.generated_at || json.meta.generatedAt)) || json.generated_at || null;
+    api.generatedLabel = formatKstDateTime(api.generatedAt || new Date().toISOString());
+    api.apiVersion = (json.meta && json.meta.api_version) || json.api_version || 'v2';
+    api.fetchedAt = Date.now();
+    return true;
+  }
+  function markApiError(err) {
+    api.state = 'error';
+    api.reason = apiErrorReason(err);
+    api.httpStatus = (err && err.httpStatus) || null;
+    api.code = (err && err.code) || '';
+    renderApiStatus();
+    try { refreshAfterApiChange(); } catch (e) {}
+  }
+  function fetchLiveApi() {
+    var url = genrankUrl();
+    if (!url) { api.state = 'snapshot'; renderApiStatus(); return; }
+    api.state = 'loading';
+    api.attempts++;
+    renderApiStatus();
+    var ctrl = null, timer = null;
+    try { ctrl = new AbortController(); timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000); } catch (e) {}
+    fetch(url, { signal: ctrl ? ctrl.signal : undefined, headers: { Accept: 'application/json' }, cache: 'no-store' })
+      .then(function (r) {
+        return r.text().then(function (txt) {
+          var body = null;
+          try { body = JSON.parse(txt); } catch (e) {}
+          if (!r.ok) {
+            var e = new Error('HTTP ' + r.status);
+            e.httpStatus = r.status;
+            e.code = (body && (body.code || body.error)) || '';
+            throw e;
+          }
+          if (!body) { var e2 = new Error('invalid json'); e2.httpStatus = r.status; e2.code = 'INVALID_JSON'; throw e2; }
+          return body;
+        });
+      })
+      .then(function (json) {
+        if (applyLiveRankings(json)) {
+          api.state = 'live';
+          api.reason = '';
+          renderApiStatus();
+          try { refreshAfterApiChange(); } catch (e) {}
+        } else {
+          markApiError({ httpStatus: 200, code: 'EMPTY_RANKINGS' });
+        }
+      }, function (err) {
+        markApiError(err);
+      })
+      .then(function () { if (timer) clearTimeout(timer); });
+  }
+  function refreshAfterApiChange() {
+    updateWeekLabels();
+    setPurpose(state.purpose, { clearCountry: false });
+    if (state.lastResult) {
+      var res = computeResult(state.lastResult.input);
+      if (res) { state.lastResult = res; renderResult(res, { noScroll: true }); }
+    }
+    renderParadox();
+    renderMyPassport();
+  }
+  function updateWeekLabels() {
+    $$('[data-week-label]').forEach(function (el) { el.textContent = curWeek(); });
+    $$('[data-week-date-ko]').forEach(function (el) { el.textContent = curEditionKo(); });
+  }
+  function setBadge(mode, text, title) {
+    var badge = $('#modeBadge');
+    if (!badge) return;
+    badge.setAttribute('data-mode', mode);
+    badge.textContent = text;
+    if (title) badge.title = title;
+  }
+
+  /* ---------------- AI 추천 역설 리포트 ---------------- */
+  function paradoxData() {
+    var top = rankedUniverse(10).map(function (r) {
+      var c = DATA.countries[r.name] || null;
+      var months = c ? (c.ruleType === 'no_fixed' ? 0 : c.months) : null;
+      return { name: r.name, rank: r.rank, score: Number(r.score), previous_rank: r.previous_rank, c: c, months: months };
+    });
+    var known = top.filter(function (x) { return x.months != null; });
+    var six = known.filter(function (x) { return x.months >= 6; });
+    var low = known.filter(function (x) { return x.months < 6; });
+    var totalScore = known.reduce(function (s, x) { return s + x.score; }, 0);
+    var sixScore = six.reduce(function (s, x) { return s + x.score; }, 0);
+    var lowScore = low.reduce(function (s, x) { return s + x.score; }, 0);
+    var topSix = six.slice().sort(function (a, b) { return a.rank - b.rank; })[0] || null;
+    var topLow = low.slice().sort(function (a, b) { return a.rank - b.rank; })[0] || null;
+    var lowByScore = low.slice().sort(function (a, b) { return b.score - a.score; });
+    return {
+      top: top, known: known, six: six, low: low,
+      totalScore: totalScore, sixScore: sixScore, lowScore: lowScore,
+      topSix: topSix, topLow: topLow, lowByScore: lowByScore, bestAlt: lowByScore[0] || null,
+      avgSix: six.length ? sixScore / six.length : 0,
+      avgLow: low.length ? lowScore / low.length : 0,
+      share: totalScore > 0 ? sixScore / totalScore * 100 : 0
+    };
+  }
+  function mentionData() {
+    var map = {};
+    DATA.purposes.forEach(function (p) {
+      p.items.forEach(function (it) {
+        var m = String(it.mention || '');
+        if (m.indexOf('/') < 0) return;
+        var a = parseInt(m.split('/')[0], 10);
+        if (isNaN(a)) return;
+        if (!map[it.name]) map[it.name] = { name: it.name, count: 0, q: 0 };
+        map[it.name].count += a; map[it.name].q += 1;
+      });
+    });
+    return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.count - a.count; });
+  }
+  function paradoxSavedNote(pd) {
+    var saved = readSavedPassport();
+    if (!saved) return '';
+    var dep = addDays(TODAY, 30), nights = 3;
+    var cap = [];
+    pd.top.forEach(function (x) {
+      if (!x.c) return;
+      var ev = evaluateCountry(x.name, dep, nights, saved.exp, false);
+      if (ev.verdict !== 'fail') cap.push({ name: x.name, score: x.score, verdict: ev.verdict, margin: ev.margin });
+    });
+    if (!cap.length) {
+      return '<p class="ic-live" id="paradoxSavedNote"><strong>내 여권 기준</strong> — 저장한 여권(' + esc(saved.exp) + ' 만료)으로 ' + dep + ' 출국(3박 4일) 기준 상위 ' + pd.top.length + '곳 모두 불가예요. 재발급을 먼저 확인하세요.</p>';
+    }
+    cap.sort(function (a, b) { return b.score - a.score; });
+    var best = cap[0];
+    return '<p class="ic-live" id="paradoxSavedNote"><strong>내 여권 기준</strong> — 저장한 여권(' + esc(saved.exp) + ' 만료)으로 ' + dep + ' 출국(3박 4일)이면 상위 ' + pd.top.length + '곳 중 ' + cap.length + '곳 가능 · 최고 점수는 ' + esc(best.name) + ' (' + best.score.toFixed(1) + '점' + (best.verdict === 'caution' ? ' · 주의 ' + best.margin + '일' : '') + ').</p>';
+  }
+  function paradoxBodyHTML() {
+    var pd = paradoxData();
+    var maxScore = Math.max.apply(null, pd.top.map(function (x) { return x.score; }).concat([1]));
+    var bars = pd.top.map(function (x) {
+      var w = Math.max(4, Math.round(x.score / maxScore * 100));
+      var hcls, hlabel, cells;
+      if (x.months == null) { hcls = 'hx'; hlabel = '미수록'; cells = 0; }
+      else { hcls = x.months === 0 ? 'h0' : (x.months >= 6 ? 'h6' : 'h1'); hlabel = x.months + '개월'; cells = x.months; }
+      var cellHtml = '';
+      for (var i = 0; i < 6; i++) cellHtml += '<i' + (i < cells ? ' class="on"' : '') + '></i>';
+      var delta = '';
+      if (x.previous_rank != null) {
+        if (x.previous_rank > x.rank) delta = '<span class="pb-delta up">▲' + (x.previous_rank - x.rank) + '</span>';
+        else if (x.previous_rank < x.rank) delta = '<span class="pb-delta down">▼' + (x.rank - x.previous_rank) + '</span>';
+        else delta = '<span class="pb-delta same">–</span>';
+      }
+      return '<li class="pbar" data-name="' + esc(x.name) + '" data-hurdle="' + (x.months == null ? '' : x.months) + '">' +
+        '<span class="pb-rank">' + x.rank + '</span>' +
+        '<span class="pb-name">' + esc(x.name) + delta + '</span>' +
+        '<span class="pb-track"><i class="pb-fill" style="width:' + w + '%"></i></span>' +
+        '<span class="pb-score">' + x.score.toFixed(1) + '</span>' +
+        '<span class="pb-hurdle ' + hcls + '" title="필요한 여권 잔여 유효기간"><span class="hbar">' + cellHtml + '</span><b>' + hlabel + '</b></span>' +
+        '</li>';
+    }).join('');
+
+    var heroStatement, heroSub;
+    if (pd.six.length) {
+      heroStatement = 'AI 추천 상위 ' + pd.known.length + '곳 중 <mark>' + pd.six.length + '곳(' + pd.share.toFixed(1) + '%)</mark>이 여권 6개월을 요구합니다.';
+    } else {
+      heroStatement = 'AI 추천 상위 ' + pd.known.length + '곳 중 여권 6개월을 요구하는 나라는 없습니다.';
+    }
+    var rank1 = pd.top[0] || null;
+    if (pd.topLow && pd.topSix) {
+      var hparts = [];
+      if (rank1) hparts.push(rank1.rank + '위 ' + esc(rank1.name) + '(' + rank1.score.toFixed(1) + '점)은 ' + rank1.months + '개월');
+      if (!(rank1 && rank1.name === pd.topSix.name)) hparts.push(pd.topSix.rank + '위 ' + esc(pd.topSix.name) + '(' + pd.topSix.score.toFixed(1) + '점)은 ' + pd.topSix.months + '개월');
+      if (!(rank1 && rank1.name === pd.topLow.name)) hparts.push(pd.topLow.rank + '위 ' + esc(pd.topLow.name) + '(' + pd.topLow.score.toFixed(1) + '점)은 ' + pd.topLow.months + '개월');
+      heroSub = hparts.join(' — ') + '.';
+    } else {
+      heroSub = '점수는 GenRank.com 국가 카테고리, 허들은 외교부·공관 안내의 여권 잔여 유효기간 기준입니다.';
+    }
+
+    var ins = [];
+    // ① 6개월 장벽
+    ins.push('<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span>' +
+      '<h3>6개월 장벽 — 상위 ' + pd.known.length + '곳 중 ' + pd.six.length + '곳, 점수 비중 ' + pd.share.toFixed(1) + '%</h3>' +
+      '<p>' + (pd.six.length ? '입국일 기준 6개월이 필요한 나라: ' + esc(pd.six.map(function (x) { return x.name; }).join('·')) + ' (' + pd.six.length + '곳). 합산 ' + pd.sixScore.toFixed(1) + '점으로 상위 ' + pd.known.length + '곳 총점 ' + pd.totalScore.toFixed(1) + '점의 ' + pd.share.toFixed(1) + '%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.' : '현재 6개월 기준 나라는 없습니다.') + '</p></article>');
+    // ② 점수 ↔ 허들
+    if (pd.topSix && pd.topLow) {
+      var title2 = '점수와 허들은 따로 논다 — ' + pd.topLow.rank + '위 ' + esc(pd.topLow.name) + '(' + pd.topLow.score.toFixed(1) + '점)은 ' + pd.topLow.months + '개월 기준, ' + pd.topSix.rank + '위 ' + esc(pd.topSix.name) + '(' + pd.topSix.score.toFixed(1) + '점)은 ' + pd.topSix.months + '개월 기준';
+      var body2 = '6개월 기준 ' + pd.six.length + '곳의 평균 점수는 ' + pd.avgSix.toFixed(1) + '점, 0~3개월 기준 ' + pd.low.length + '곳은 ' + pd.avgLow.toFixed(1) + '점. ' +
+        (rank1 && rank1 === pd.topSix ? '이번 주 1위는 ' + esc(rank1.name) + '(' + rank1.score.toFixed(1) + '점) — 6개월 기준이라 AI가 가장 많이 꼽은 나라가 내 여권에 가장 먼저 걸립니다.' : (rank1 ? '이번 주 1위는 ' + esc(rank1.name) + '(' + rank1.score.toFixed(1) + '점 · ' + rank1.months + '개월 기준)이지만, 상위권의 절반 이상이 6개월 벽에 걸려 있습니다.' : ''));
+      ins.push('<article class="insight-card" data-insight="score-hurdle"><span class="ic-num">02</span><h3>' + title2 + '</h3><p>' + body2 + '</p></article>');
+    }
+    // ③ 고점수·저허들 대안
+    if (pd.bestAlt) {
+      var lowList = pd.lowByScore.map(function (x) { return x.name + ' ' + x.score.toFixed(1) + '점(' + x.months + '개월)'; }).join(' · ');
+      ins.push('<article class="insight-card" data-insight="best-alt"><span class="ic-num">03</span>' +
+        '<h3>' + (pd.six.length ? '6개월을 못 채우는 여권도 ' : '') + '상위 ' + pd.known.length + '곳 중 ' + pd.low.length + '곳은 갈 수 있어요 — 최고 점수는 ' + esc(pd.bestAlt.name) + '(' + pd.bestAlt.score.toFixed(1) + '점)</h3>' +
+        '<p>허들 3개월 이하: ' + esc(lowList) + '. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p>' +
+        paradoxSavedNote(pd) + '</article>');
+    }
+    // ④ AI 6곳 패널 언급
+    var md = mentionData();
+    if (md.length) {
+      var totalAns = DATA.purposes.length * 24;
+      var top5 = md.slice(0, 5).map(function (m) { return m.name + ' ' + m.count + '회(' + m.q + '개 질문)'; }).join(' · ');
+      ins.push('<article class="insight-card" data-insight="mentions"><span class="ic-num">04</span>' +
+        '<h3>AI 6곳 패널 — 질문 7개 ' + totalAns + '개 답변 중 가장 많이 언급된 나라는 ' + esc(md[0].name) + '(' + md[0].count + '회)</h3>' +
+        '<p>' + esc(top5) + '. 질문별 GenRank.com 결과(2026-52주)의 “24개 답변 중 언급” 합계입니다. 상위 2곳(' + esc(md[0].name) + '·' + esc(md[1] ? md[1].name : '') + ')에 언급이 몰립니다.</p></article>');
+    }
+
+    return '<div class="paradox-hero" id="paradoxHero">' +
+        '<p class="ph-eyebrow">GenRank.com 국가 순위 상위 ' + pd.top.length + '곳 × 여권 잔여 유효기간 기준</p>' +
+        '<p class="ph-statement">' + heroStatement + '</p>' +
+        '<p class="ph-sub">' + heroSub + '</p>' +
+      '</div>' +
+      '<div class="paradox-chart" role="img" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">' +
+        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span></div>' +
+        '<ol class="pbars">' + bars + '</ol>' +
+        '<div class="paradox-legend"><span><i class="h0"></i>0개월(제한 없음)</span><span><i class="h1"></i>1~3개월</span><span><i class="h6"></i>6개월</span><span>허들 칸 1개 = 1개월</span></div>' +
+      '</div>' +
+      '<div class="insights" id="paradoxInsights">' + ins.join('') + '</div>';
+  }
+  function renderParadox() {
+    var body = $('#paradoxBody');
+    if (!body) return;
+    body.innerHTML = paradoxBodyHTML();
+    var st = $('#paradoxStatus');
+    if (st) {
+      if (isLive()) st.innerHTML = '<span class="api-tag">실시간 API 응답</span> GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준으로 계산했습니다.';
+      else if (api.state === 'error') st.innerHTML = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'loading') st.innerHTML = '<span class="api-tag is-snapshot">불러오는 중</span> 실시간 API 응답을 기다리는 동안 저장 스냅샷 기준으로 표시합니다.';
+      else st.innerHTML = '<span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com ' + esc(DATA.meta.editionWeek) + '주(' + esc(DATA.meta.fetchedAt) + ' 확인) 기준입니다.';
+    }
+  }
+
+  /* ---------------- 내 여권 저장 · D-day 상태판 · 최근 검산 기록 ---------------- */
+  function ddayHTML(saved) {
+    var exp = saved.exp;
+    var label = saved.label || '내 여권';
+    var daysLeft = diffDays(exp, TODAY);
+    var last6 = addMonthsClamped(exp, -6);
+    var last3 = addMonthsClamped(exp, -3);
+    var last1 = addMonthsClamped(exp, -1);
+    var d6 = diffDays(last6, TODAY);
+    var d3 = diffDays(last3, TODAY);
+    var d1 = diffDays(last1, TODAY);
+    var tier, tierCls, hint;
+    if (daysLeft < 0) { tier = '만료됨'; tierCls = 'danger'; hint = '여권이 이미 만료됐어요. 재발급 후 검산하세요.'; }
+    else if (d6 < 0) { tier = '재발급 필요'; tierCls = 'danger'; hint = '6개월 기준 나라(동남아·대만 등)의 입국 마지노선이 이미 지났어요. 일본(0개월)·몰디브(1개월)·셰겐(3개월) 기준은 아직 가능할 수 있어요.'; }
+    else if (d6 <= 60) { tier = '6개월 주의'; tierCls = 'warn'; hint = '6개월 기준 입국 마지노선까지 D-' + d6 + '일. 항공권을 끊기 전에 재발급 일정을 잡으세요.'; }
+    else { tier = '정상'; tierCls = 'ok'; hint = '6개월 기준 입국 마지노선까지 D-' + d6 + '일 여유가 있어요.'; }
+    function dlabel(d) { return d >= 0 ? 'D-' + d : 'D+' + Math.abs(d); }
+    var big = daysLeft >= 0 ? 'D-' + daysLeft : 'D+' + Math.abs(daysLeft);
+    var summary = '내 여권 만료까지 ' + big + ' · 동남아 6개월 기준 입국 마지노선 ' + last6;
+    return '' +
+      '<div class="dd-head"><p class="dd-eyebrow">내 여권 D-day 상태판 · 이 브라우저에만 저장</p>' +
+      '<h3 class="dd-title">' + esc(label) + ' <span class="dd-tier tier-' + tierCls + '" data-tier="' + tierCls + '">' + tier + '</span></h3></div>' +
+      '<p class="dd-summary" id="ddaySummary">' + esc(summary) + '</p>' +
+      '<p class="dd-big">만료까지 <strong>' + big + '</strong> <small>' + esc(exp) + ' 만료</small></p>' +
+      '<dl class="dd-rows">' +
+        '<div><dt>동남아·대만 등 6개월 기준</dt><dd>' + last6 + ' <small>입국 마지노선 · ' + dlabel(d6) + '</small></dd></div>' +
+        '<div><dt>셰겐(이탈리아·스페인) 3개월</dt><dd>' + last3 + ' <small>출국 마지노선 · ' + dlabel(d3) + '</small></dd></div>' +
+        '<div><dt>몰디브 1개월</dt><dd>' + last1 + ' <small>입국 마지노선 · ' + dlabel(d1) + '</small></dd></div>' +
+        '<div><dt>일본 · 0개월(제한 없음)</dt><dd>' + exp + ' <small>귀국일까지 유효</small></dd></div>' +
+      '</dl>' +
+      '<p class="dd-hint">' + esc(hint) + '</p>' +
+      '<div class="dd-actions">' +
+        '<button type="button" class="btn btn-outline btn-sm" id="ddayIcs1">6개월 마지노선 30일 전 알림 .ics</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" id="ddayIcs2">재발급 권장일 알림 .ics</button>' +
+      '</div>';
+  }
+  function historyHTML(history) {
+    var rows = history.map(function (h, i) {
+      var when = formatShortKst(h.ts);
+      var summary = h.label + ' · ' + h.dep + ' 출국 · ' + h.nights + '박 · 여권 ' + h.exp + ' 만료 → 가능 ' + h.pass + '/' + h.n;
+      return '<li class="hist-item">' +
+        '<div class="hist-main"><span class="hist-when">' + esc(when) + '</span>' +
+        '<span class="hist-body">' + esc(summary) + '</span></div>' +
+        '<button type="button" class="hist-load" data-history-index="' + i + '">다시 보기</button></li>';
+    }).join('');
+    var cmp = '';
+    if (history.length >= 2) {
+      var cur = history[0], prev = history[1];
+      var d = cur.pass - prev.pass;
+      var cmpTxt = d === 0 ? '변화 없음' : (d > 0 ? '▲' + d + '곳' : '▼' + Math.abs(d) + '곳');
+      cmp = '<p class="hist-compare" id="histCompare">지난 검산 대비: 가능 ' + prev.pass + '곳 → ' + cur.pass + '곳 (' + cmpTxt + ')</p>';
+    }
+    return '<h3 class="hist-title">최근 검산 기록 <small>최대 3건 · 이 브라우저에만 저장</small></h3>' +
+      '<ol class="hist-list" id="histList">' + rows + '</ol>' + cmp;
+  }
+  function renderMyPassport() {
+    var saved = readSavedPassport();
+    var history = readHistory();
+    var nick = $('#passNick'), pexp = $('#passExp'), saveBtn = $('#savePassportBtn'), clearBtn = $('#clearPassportBtn');
+    if (nick && doc.activeElement !== nick) nick.value = saved ? saved.label : '';
+    if (pexp && doc.activeElement !== pexp) pexp.value = saved ? saved.exp : '';
+    if (clearBtn) clearBtn.hidden = !saved;
+    if (saveBtn) saveBtn.textContent = saved ? '여권 정보 수정 저장' : '내 여권 저장';
+    var dd = $('#ddayPanel');
+    if (dd) {
+      if (saved) { dd.hidden = false; dd.innerHTML = ddayHTML(saved); }
+      else { dd.hidden = true; dd.innerHTML = ''; }
+    }
+    var hp = $('#historyPanel');
+    if (hp) {
+      if (history.length) { hp.hidden = false; hp.innerHTML = historyHTML(history); }
+      else { hp.hidden = true; hp.innerHTML = ''; }
+    }
+  }
+  function recordHistory(res) {
+    var inp = res.input;
+    var rec = {
+      ts: Date.now(), kind: res.kind, purposeId: state.purpose, countryId: inp.countryId || '',
+      label: res.kind === 'direct' ? res.evals[0].name : res.purpose.label,
+      dep: inp.dep, nights: inp.nights, exp: inp.exp, overnight: !!inp.overnight,
+      pass: res.passCount, caution: res.cautionCount, fail: res.failCount, n: res.n,
+      headline: headlineText(res)
+    };
+    var list = readHistory().filter(function (h) {
+      return !(h.dep === rec.dep && h.exp === rec.exp && Number(h.nights) === Number(rec.nights) &&
+          h.purposeId === rec.purposeId && (h.countryId || '') === rec.countryId && !!h.overnight === rec.overnight);
+    });
+    list.unshift(rec);
+    list = list.slice(0, 3);
+    lsSet(KEY_HISTORY, JSON.stringify(list));
   }
 
   /* ---------------- form / state ---------------- */
@@ -566,7 +1186,9 @@
   var els = {};
   function cacheEls() {
     ['checkForm', 'purposeChips', 'purposeLink', 'purposeWeek', 'dep', 'nights', 'exp', 'overnight',
-     'countryPick', 'formError', 'runBtn', 'resetBtn', 'result', 'samplesWrap'].forEach(function (id) {
+     'countryPick', 'formError', 'runBtn', 'resetBtn', 'result', 'samplesWrap',
+     'myPassport', 'passNick', 'passExp', 'savePassportBtn', 'clearPassportBtn', 'passportSaveStatus',
+     'ddayPanel', 'historyPanel', 'apiStatus'].forEach(function (id) {
       els[id] = doc.getElementById(id) || $('.' + id);
     });
   }
@@ -586,7 +1208,7 @@
     } else {
       els.purposeLink.href = DATA.meta.categoryUrl;
       els.purposeLink.textContent = 'GenRank.com 국가 카테고리 종합 순위';
-      els.purposeWeek.textContent = '· ' + DATA.meta.editionWeek + '주';
+      els.purposeWeek.textContent = '· ' + curWeek() + '주';
     }
     if (!opts || opts.clearCountry !== false) {
       state.countryId = '';
@@ -631,11 +1253,10 @@
     } catch (e) {}
   }
   function saveLast(inp) {
-    try { localStorage.setItem('passport-check:last:v1', JSON.stringify(inp)); } catch (e) {}
+    lsSet(KEY_LAST, JSON.stringify(inp));
   }
   function addLastSample() {
-    var raw;
-    try { raw = localStorage.getItem('passport-check:last:v1'); } catch (e) { return; }
+    var raw = lsGet(KEY_LAST);
     if (!raw) return;
     var inp;
     try { inp = JSON.parse(raw); } catch (e) { return; }
@@ -669,6 +1290,8 @@
     renderResult(res, opts);
     syncURL(inp);
     saveLast(inp);
+    recordHistory(res);
+    renderMyPassport();
     return res;
   }
 
@@ -691,6 +1314,143 @@
     els.overnight.checked = !!s.overnight;
     state.activeSample = s.id;
     $$('.sample[data-sample]').forEach(function (b) { b.classList.toggle('is-active', b.getAttribute('data-sample') === s.id); });
+  }
+
+  function jumpToCountry(id) {
+    var c = countryById(id);
+    if (!c) return;
+    setPurpose('all', { clearCountry: false });
+    state.countryId = c.id;
+    if (els.countryPick) els.countryPick.value = c.id;
+    state.activeSample = '';
+    $$('.sample[data-sample]').forEach(function (b) { b.classList.remove('is-active'); });
+    run({ noScroll: false });
+  }
+
+  function setCopyStatus(msg) {
+    var status = $('#copyStatus');
+    if (status) status.textContent = msg;
+  }
+
+  function handleResultClick(e) {
+    var res = state.lastResult;
+    if (!res) return;
+    var t = e.target.closest ? e.target.closest('button, a') : null;
+    if (!t) return;
+    if (t.id === 'copyBtn' || t.hasAttribute('data-card-copy')) {
+      copyText(buildSummaryText(res)).then(function (ok) {
+        setCopyStatus(ok ? '요약을 복사했어요.' : '복사가 막혔어요 — 검산표 .txt를 내려받아 주세요.');
+      });
+      return;
+    }
+    if (t.id === 'txtBtn' || t.hasAttribute('data-card-txt')) {
+      downloadFile('여권검산_' + res.input.dep + '.txt', buildSummaryText(res) + '\n', 'text/plain;charset=utf-8');
+      setCopyStatus('검산표 .txt를 내려받았어요.');
+      return;
+    }
+    if (t.id === 'icsBtn') {
+      downloadFile('여권검산_일정_' + res.input.dep + '.ics', buildICS(res), 'text/calendar;charset=utf-8');
+      setCopyStatus('캘린더 파일(.ics)을 내려받았어요.');
+      return;
+    }
+    if (t.hasAttribute('data-card-ics')) {
+      var name = t.getAttribute('data-card-ics');
+      var ev = null;
+      for (var i = 0; i < res.evals.length; i++) if (res.evals[i].name === name) ev = res.evals[i];
+      if (!ev) return;
+      downloadFile('여권검산_재발급알림_' + name + '_' + res.input.dep + '.ics', buildRenewalICS(res, ev), 'text/calendar;charset=utf-8');
+      setCopyStatus(name + ' 재발급 알림 .ics를 내려받았어요.');
+      return;
+    }
+    if (t.hasAttribute('data-jump-country')) {
+      jumpToCountry(t.getAttribute('data-jump-country'));
+      return;
+    }
+    if (t.hasAttribute('data-checklist-toggle')) {
+      var cname = t.getAttribute('data-checklist-toggle');
+      var panel = null;
+      $$('.checklist', $('#result')).forEach(function (p) { if (p.getAttribute('data-checklist') === cname) panel = p; });
+      if (!panel) return;
+      var open = panel.hidden;
+      panel.hidden = !open;
+      t.setAttribute('aria-expanded', open ? 'true' : 'false');
+      return;
+    }
+  }
+  function handleResultChange(e) {
+    var cb = e.target;
+    if (!cb || !cb.hasAttribute || !cb.hasAttribute('data-cl-item')) return;
+    var name = cb.getAttribute('data-cl-country');
+    var idx = parseInt(cb.getAttribute('data-cl-item'), 10);
+    var all = readChecklist();
+    if (!Array.isArray(all[name])) all[name] = [];
+    all[name][idx] = cb.checked;
+    lsSet(KEY_CHECKLIST, JSON.stringify(all));
+    var counter = null;
+    $$('[data-cl-count]', $('#result')).forEach(function (c) { if (c.getAttribute('data-cl-count') === name) counter = c; });
+    if (counter) counter.textContent = checklistCount(name) + '/' + CHECKLIST_ITEMS.length;
+  }
+
+  function handleMyPassportClick(e) {
+    var t = e.target.closest ? e.target.closest('button') : null;
+    if (!t) return;
+    var status = $('#passportSaveStatus');
+    if (t.id === 'savePassportBtn') {
+      var exp = toISO(els.passExp ? els.passExp.value : '');
+      var label = (els.passNick && els.passNick.value ? els.passNick.value.trim() : '').slice(0, 20);
+      if (!exp) {
+        if (status) status.textContent = '여권 만료일을 먼저 넣어 주세요.';
+        if (els.passExp) { try { els.passExp.focus(); } catch (e2) {} }
+        return;
+      }
+      var saved = { exp: exp, label: label || '내 여권', savedAt: new Date().toISOString() };
+      lsSet(KEY_PASSPORT, JSON.stringify(saved));
+      if (els.exp) els.exp.value = exp; // 검산기의 만료일도 함께 채워 둔다
+      if (status) status.textContent = '이 브라우저에만 저장했어요. 서버로 보내지 않습니다.';
+      renderMyPassport();
+      renderParadox();
+      return;
+    }
+    if (t.id === 'clearPassportBtn') {
+      lsDel(KEY_PASSPORT);
+      if (status) status.textContent = '저장한 여권 정보를 지웠어요.';
+      renderMyPassport();
+      renderParadox();
+      return;
+    }
+    var saved2 = readSavedPassport();
+    if (!saved2) return;
+    if (t.id === 'ddayIcs1') {
+      downloadFile('여권검산_내여권_6개월마지노선_' + saved2.exp + '.ics', buildDdayICS(saved2, 'margin30'), 'text/calendar;charset=utf-8');
+      if (status) status.textContent = '6개월 마지노선 30일 전 알림 .ics를 내려받았어요.';
+      return;
+    }
+    if (t.id === 'ddayIcs2') {
+      downloadFile('여권검산_내여권_재발급권장일_' + saved2.exp + '.ics', buildDdayICS(saved2, 'renew'), 'text/calendar;charset=utf-8');
+      if (status) status.textContent = '재발급 권장일 알림 .ics를 내려받았어요.';
+      return;
+    }
+    if (t.classList.contains('hist-load')) {
+      var idx = parseInt(t.getAttribute('data-history-index'), 10);
+      var rec = readHistory()[idx];
+      if (!rec) return;
+      setPurpose(rec.purposeId || 'all', { clearCountry: !rec.countryId });
+      if (rec.countryId) {
+        state.countryId = rec.countryId;
+        if (els.countryPick) els.countryPick.value = rec.countryId;
+      } else {
+        state.countryId = '';
+        if (els.countryPick) els.countryPick.value = '';
+      }
+      els.dep.value = rec.dep; els.nights.value = String(rec.nights); els.exp.value = rec.exp; els.overnight.checked = !!rec.overnight;
+      run({ noScroll: false });
+      return;
+    }
+  }
+  function handleApiBarClick(e) {
+    var t = e.target.closest ? e.target.closest('button') : null;
+    if (!t) return;
+    if (t.id === 'apiReloadBtn' || t.id === 'apiRetryBtn') fetchLiveApi();
   }
 
   function initEvents() {
@@ -746,14 +1506,18 @@
     $$('[data-purpose-jump]').forEach(function (btn) {
       btn.addEventListener('click', function () { applyPurposeJump(btn.getAttribute('data-purpose-jump')); });
     });
-    // rec row chips inside purpose pages link to index
+    if (els.result) {
+      els.result.addEventListener('click', handleResultClick);
+      els.result.addEventListener('change', handleResultChange);
+    }
+    if (els.myPassport) els.myPassport.addEventListener('click', handleMyPassportClick);
+    if (els.apiStatus) els.apiStatus.addEventListener('click', handleApiBarClick);
     var resizeTimer = null;
     window.addEventListener('resize', function () {
       if (!state.lastResult || !state.lastChartDraw) return;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(function () { try { state.lastChartDraw(); } catch (e) {} }, 120);
     });
-    // direct dates change after result? don't auto run; user presses button
   }
 
   function applyQuery() {
@@ -775,7 +1539,6 @@
     if (exp) { els.exp.value = exp; changed = true; }
     if (!isNaN(nights) && nights >= 1 && nights <= 14) { els.nights.value = String(nights); changed = true; }
     if (overnight) { els.overnight.checked = true; changed = true; }
-    // 날짜가 둘 다 있으면 URL만으로도 바로 결과를 보여 준다. (목적만 있는 링크는 폼만 채워 둔다)
     if (dep && exp) {
       run({ noScroll: true });
       return true;
@@ -783,75 +1546,40 @@
     return changed;
   }
 
-  /* ---------------- live API (optional, server-side proxy) ---------------- */
-  function setBadge(mode, text, title) {
-    var badge = $('#modeBadge');
-    if (!badge) return;
-    badge.setAttribute('data-mode', mode);
-    badge.textContent = text;
-    if (title) badge.title = title;
-  }
-  function applyLiveRankings(json) {
-    var list = json && Array.isArray(json.rankings) ? json.rankings : null;
-    if (!list || !list.length) return false;
-    var weekStart = json.week_start || (json.meta && json.meta.week_start) || DATA.meta.editionDate;
-    var weekLabel = genrankWeekLabel(weekStart) || DATA.meta.editionWeek;
-    var changed = false;
-    list.forEach(function (r) {
-      var name = r.name;
-      if (!name || !DATA.countries[name]) return;
-      var ce = categoryEntryByName(name);
-      if (!ce) return;
-      if (typeof r.rank === 'number') ce.rank = r.rank;
-      if (typeof r.score === 'number') ce.score = r.score;
-      if (typeof r.previous_rank === 'number') ce.prevRank = r.previous_rank;
-      var c = DATA.countries[name];
-      c.categoryRank = ce.rank; c.categoryScore = ce.score; c.prevRank = ce.prevRank;
-      changed = true;
-    });
-    if (!changed) return false;
-    DATA.categoryTop.sort(function (a, b) { return a.rank - b.rank; });
-    var top5 = DATA.categoryTop.slice(0, 5).map(function (c) {
-      return { name: c.name, rank: c.rank, score: c.score, mention: '질문 7개 합산', prevRank: c.prevRank, entityUrl: c.entityUrl };
-    });
-    DATA.popular.items = top5;
-    DATA.meta.editionWeek = weekLabel;
-    DATA.meta.editionDate = weekStart;
-    DATA.meta.editionDateKo = koDate(weekStart);
-    DATA.meta.live = true;
-    DATA.meta.liveWeekStart = weekStart;
-    return true;
-  }
-  function maybeRefreshLive() {
-    var proxy = (CONFIG.proxyBase || '').trim();
-    if (!proxy) return;
-    var ctrl = null, timer = null;
-    try { ctrl = new AbortController(); timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 6000); } catch (e) {}
-    var url = proxy.replace(/\/$/, '') + '/categories/' + DATA.meta.categoryKey + '/rankings?language=ko&limit=50';
-    fetch(url, { signal: ctrl ? ctrl.signal : undefined, headers: { Accept: 'application/json' } })
+  /* ---------------- subpage: live badge + country category rank/score refresh ---------------- */
+  function subpageLiveRefresh() {
+    var url = genrankUrl();
+    if (!url) return;
+    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (json) {
-        if (applyLiveRankings(json)) {
-          setBadge('live', '실시간 API · ' + DATA.meta.editionWeek + '주', 'GenRank.com API에서 받은 이번 주 순위');
-          if (state.lastResult) { var res = computeResult(state.lastResult.input); if (res) { state.lastResult = res; renderResult(res, { noScroll: true }); } }
-          setPurpose(state.purpose, { clearCountry: false });
-        } else {
-          setBadge('error', '스냅샷 ' + DATA.meta.editionWeek + ' (API 응답에 국가 없음)', '번들 스냅샷으로 표시 중');
-        }
+        if (!applyLiveRankings(json)) return;
+        setBadge('live', '실시간 API · ' + api.weekLabel + '주', 'GenRank.com API v2에서 방금 받은 순위');
+        $$('[data-cat-rank-score]').forEach(function (el) {
+          var name = el.getAttribute('data-cat-rank-score');
+          if (!api.byName[name]) return;
+          var r = api.byName[name];
+          el.textContent = '#' + r.rank + ' · ' + Number(r.score).toFixed(1);
+        });
+        $$('[data-cat-eyebrow]').forEach(function (el) {
+          var name = el.getAttribute('data-cat-eyebrow');
+          if (!api.byName[name]) return;
+          var r = api.byName[name];
+          el.textContent = 'GenRank.com ' + api.weekLabel + '주 국가 순위 ' + r.rank + '위 · 점수 ' + Number(r.score).toFixed(1) + ' (실시간 API)';
+        });
+        $$('[data-week-label]').forEach(function (el) { el.textContent = api.weekLabel; });
       })
       .catch(function () {
-        setBadge('error', '스냅샷 ' + DATA.meta.editionWeek + ' (API 연결 실패)', '실시간 API를 부르지 못해 번들 스냅샷으로 표시 중');
-      })
-      .then(function () { if (timer) clearTimeout(timer); });
+        setBadge('error', '스냅샷 ' + DATA.meta.editionWeek + ' · API 실패', '실시간 API 연결 실패 — 저장 스냅샷으로 표시 중');
+      });
   }
 
   /* ---------------- boot ---------------- */
   function init() {
     cacheEls();
-    if (!els.checkForm) return; // subpage: nothing else to do
+    if (!els.checkForm) { subpageLiveRefresh(); return; }
     var samples = $$('.sample[data-sample]');
     if (samples.length) {
-      // wrap for last sample append target
       var wrap = doc.createElement('span');
       wrap.id = 'samplesWrap';
       wrap.style.display = 'contents';
@@ -862,9 +1590,13 @@
     initEvents();
     setPurpose('all');
     addLastSample();
-    // defaults: keep empty dates (one-line first screen should be usable immediately); sample buttons fill them.
+    // 저장한 여권이 있으면 반환 방문자: 만료일을 검산기에 미리 채우고 D-day 상태판을 바로 보여 준다.
+    var saved = readSavedPassport();
+    if (saved && els.exp) els.exp.value = saved.exp;
+    renderMyPassport();
+    renderParadox();
     applyQuery();
-    maybeRefreshLive();
+    fetchLiveApi();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
@@ -874,6 +1606,10 @@
   window.__PASSPORT_CHECK__ = {
     evaluate: evaluateCountry, compute: computeResult, DATA: DATA,
     today: function () { return TODAY; },
-    state: state
+    state: state,
+    api: api,
+    apiState: function () { return api.state; },
+    paradox: paradoxData,
+    fetchLive: fetchLiveApi
   };
 })();
