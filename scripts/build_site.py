@@ -530,6 +530,7 @@ def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: st
     </a>
     <nav class="nav" aria-label="주요 메뉴">
       <a href="{home}#checker">검산기</a>
+      <a href="{home}#paradox">역설 리포트</a>
       <a href="{home}#recommend">질문별 추천</a>
       <a href="{home}#rules">나라별 규정</a>
       <a href="{home}#sources">출처</a>
@@ -549,6 +550,7 @@ def footer_html(prefix: str) -> str:
     </div>
     <div class="footer-links">
       <a href="{prefix}index.html#checker">30초 검산기</a>
+      <a href="{prefix}index.html#paradox">AI 추천 역설 리포트</a>
       <a href="{prefix}index.html#recommend">질문별 AI 추천</a>
       <a href="{prefix}index.html#rules">나라별 여권 규정</a>
       <a href="{prefix}index.html#sources">데이터 출처</a>
@@ -579,6 +581,196 @@ def rule_board_html() -> str:
             f'<div class="rb-basis">{esc(basis)}</div></div>'
         )
     return "\n".join(out)
+
+
+def my_passport_html() -> str:
+    """검산기 상단: 내 여권 저장(브라우저 localStorage) · D-day 상태판 · 최근 검산 기록 틀."""
+    return """<div class="my-passport" id="myPassport" aria-labelledby="myPassportTitle">
+      <div class="mp-save" id="passportSaveCard">
+        <div class="mp-head">
+          <h3 id="myPassportTitle">내 여권 저장 <small>이 브라우저에만 저장 · 로그인 없음</small></h3>
+          <p class="mp-sub">만료일과 별명만 저장합니다. 여권번호·이름은 받지 않고 서버로 보내지 않아요(localStorage). 다음에 열면 바로 <strong>내 여권 D-day 상태판</strong>이 보입니다.</p>
+        </div>
+        <div class="mp-fields">
+          <div class="field mp-nick"><label for="passNick">별명 <span class="opt">선택</span></label><input type="text" id="passNick" name="passNick" maxlength="20" placeholder="예: 내 여권" autocomplete="off"></div>
+          <div class="field mp-exp"><label for="passExp">여권 만료일</label><input type="date" id="passExp" name="passExp" min="2026-01-01" max="2040-12-31" autocomplete="off"></div>
+          <div class="mp-btns">
+            <button type="button" class="btn btn-outline btn-sm" id="savePassportBtn">내 여권 저장</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="clearPassportBtn" hidden>저장 해제</button>
+          </div>
+        </div>
+        <p class="mp-status" id="passportSaveStatus" role="status" aria-live="polite"></p>
+      </div>
+      <div class="dday-panel" id="ddayPanel" hidden></div>
+      <div class="history-panel" id="historyPanel" hidden></div>
+    </div>"""
+
+
+def api_status_html() -> str:
+    """결과 바로 위의 실시간 API 상태 막대(첫 HTML은 불러오는 중 상태, JS가 응답에 따라 다시 그린다)."""
+    return ("<div class=\"api-status\" id=\"apiStatus\" data-api-state=\"loading\" role=\"status\" aria-live=\"polite\">"
+            "<span class=\"api-dot is-loading\" aria-hidden=\"true\"></span>"
+            "<span class=\"api-text\"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span></div>")
+
+
+def _paradox_static(data: dict) -> str:
+    """AI 추천 역설 리포트 — 저장 스냅샷 기준 정적 HTML(첫 HTML·SEO용). JS가 API 응답으로 다시 계산해 덮어쓴다."""
+    top = []
+    for it in data["categoryTop"][:10]:
+        c = data["countries"].get(it["name"])
+        months = None if c is None else (0 if c["ruleType"] == "no_fixed" else c["months"])
+        top.append({"name": it["name"], "rank": it["rank"], "score": float(it["score"]),
+                    "prev": it.get("prevRank"), "c": c, "months": months})
+    known = [x for x in top if x["months"] is not None]
+    six = [x for x in known if x["months"] >= 6]
+    low = [x for x in known if x["months"] < 6]
+    total = sum(x["score"] for x in known)
+    six_score = sum(x["score"] for x in six)
+    low_score = sum(x["score"] for x in low)
+    share = (six_score / total * 100) if total else 0.0
+    top_six = sorted(six, key=lambda x: x["rank"])[0] if six else None
+    top_low = sorted(low, key=lambda x: x["rank"])[0] if low else None
+    low_by_score = sorted(low, key=lambda x: -x["score"])
+    best_alt = low_by_score[0] if low_by_score else None
+    rank1 = top[0] if top else None
+    avg_six = (six_score / len(six)) if six else 0.0
+    avg_low = (low_score / len(low)) if low else 0.0
+    max_score = max([x["score"] for x in top] + [1.0])
+
+    bars = []
+    for x in top:
+        w = max(4, round(x["score"] / max_score * 100))
+        if x["months"] is None:
+            hcls, hlabel, cells = "hx", "미수록", 0
+        else:
+            hcls = "h0" if x["months"] == 0 else ("h6" if x["months"] >= 6 else "h1")
+            hlabel = f"{x['months']}개월"
+            cells = x["months"]
+        cells_html = "".join('<i class="on"></i>' if i < cells else "<i></i>" for i in range(6))
+        delta = ""
+        if x["prev"] is not None:
+            if x["prev"] > x["rank"]:
+                delta = f'<span class="pb-delta up">▲{x["prev"] - x["rank"]}</span>'
+            elif x["prev"] < x["rank"]:
+                delta = f'<span class="pb-delta down">▼{x["rank"] - x["prev"]}</span>'
+            else:
+                delta = '<span class="pb-delta same">–</span>'
+        bars.append(
+            f'<li class="pbar" data-name="{esc(x["name"])}" data-hurdle="{"" if x["months"] is None else x["months"]}">'
+            f'<span class="pb-rank">{x["rank"]}</span>'
+            f'<span class="pb-name">{esc(x["name"])}{delta}</span>'
+            f'<span class="pb-track"><i class="pb-fill" style="width:{w}%"></i></span>'
+            f'<span class="pb-score">{x["score"]:.1f}</span>'
+            f'<span class="pb-hurdle {hcls}" title="필요한 여권 잔여 유효기간"><span class="hbar">{cells_html}</span><b>{hlabel}</b></span>'
+            f'</li>'
+        )
+
+    if six:
+        hero_statement = (f"AI 추천 상위 {len(known)}곳 중 <mark>{len(six)}곳({share:.1f}%)</mark>이 여권 6개월을 요구합니다.")
+    else:
+        hero_statement = f"AI 추천 상위 {len(known)}곳 중 여권 6개월을 요구하는 나라는 없습니다."
+    sub_parts = []
+    if rank1 is not None:
+        sub_parts.append(f"{rank1['rank']}위 {esc(rank1['name'])}({rank1['score']:.1f}점)은 {rank1['months']}개월")
+    if top_six is not None and not (rank1 and rank1["name"] == top_six["name"]):
+        sub_parts.append(f"{top_six['rank']}위 {esc(top_six['name'])}({top_six['score']:.1f}점)은 {top_six['months']}개월")
+    if top_low is not None and not (rank1 and rank1["name"] == top_low["name"]) and not (top_six and top_six["name"] == top_low["name"]):
+        sub_parts.append(f"{top_low['rank']}위 {esc(top_low['name'])}({top_low['score']:.1f}점)은 {top_low['months']}개월")
+    hero_sub = " — ".join(sub_parts) + "." if sub_parts else "점수는 GenRank.com 국가 카테고리, 허들은 외교부·공관 안내의 여권 잔여 유효기간 기준입니다."
+
+    ins = []
+    if six:
+        six_names = "·".join(x["name"] for x in six)
+        ins.append(
+            '<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span>'
+            f'<h3>6개월 장벽 — 상위 {len(known)}곳 중 {len(six)}곳, 점수 비중 {share:.1f}%</h3>'
+            f'<p>입국일 기준 6개월이 필요한 나라: {esc(six_names)} ({len(six)}곳). 합산 {six_score:.1f}점으로 상위 {len(known)}곳 총점 {total:.1f}점의 {share:.1f}%. AI가 많이 꼽을수록 여권을 더 오래 요구합니다.</p></article>'
+        )
+    else:
+        ins.append('<article class="insight-card" data-insight="six-wall"><span class="ic-num">01</span><h3>6개월 장벽 — 해당 나라 없음</h3><p>현재 6개월 기준 나라는 없습니다.</p></article>')
+    if top_six is not None and top_low is not None:
+        title2 = (f"점수와 허들은 따로 논다 — {top_low['rank']}위 {esc(top_low['name'])}({top_low['score']:.1f}점)은 {top_low['months']}개월 기준, "
+                  f"{top_six['rank']}위 {esc(top_six['name'])}({top_six['score']:.1f}점)은 {top_six['months']}개월 기준")
+        if rank1 is not None and rank1["name"] == top_six["name"]:
+            tail2 = f"이번 주 1위는 {esc(rank1['name'])}({rank1['score']:.1f}점) — 6개월 기준이라 AI가 가장 많이 꼽은 나라가 내 여권에 가장 먼저 걸립니다."
+        elif rank1 is not None:
+            tail2 = f"이번 주 1위는 {esc(rank1['name'])}({rank1['score']:.1f}점 · {rank1['months']}개월 기준)이지만, 상위권의 절반 이상이 6개월 벽에 걸려 있습니다."
+        else:
+            tail2 = ""
+        body2 = f"6개월 기준 {len(six)}곳의 평균 점수는 {avg_six:.1f}점, 0~3개월 기준 {len(low)}곳은 {avg_low:.1f}점. {tail2}"
+        ins.append(f'<article class="insight-card" data-insight="score-hurdle"><span class="ic-num">02</span><h3>{title2}</h3><p>{body2}</p></article>')
+    if best_alt is not None:
+        low_list = " · ".join(f"{x['name']} {x['score']:.1f}점({x['months']}개월)" for x in low_by_score)
+        ins.append(
+            '<article class="insight-card" data-insight="best-alt"><span class="ic-num">03</span>'
+            f'<h3>{"6개월을 못 채우는 여권도 " if six else ""}상위 {len(known)}곳 중 {len(low)}곳은 갈 수 있어요 — 최고 점수는 {esc(best_alt["name"])}({best_alt["score"]:.1f}점)</h3>'
+            f'<p>허들 3개월 이하: {esc(low_list)}. 6개월 기준을 못 채우는 여권이어도 AI 추천 상위권에서 고를 수 있는 대안입니다.</p></article>'
+        )
+    # ④ AI 6곳 패널 언급 (질문별 결과 스냅샷의 "24개 답변 중 언급" 합계)
+    mention = {}
+    for p in data["purposes"]:
+        for it in p["items"]:
+            m = str(it.get("mention") or "")
+            if "/" not in m:
+                continue
+            try:
+                a = int(m.split("/")[0])
+            except ValueError:
+                continue
+            e = mention.setdefault(it["name"], {"name": it["name"], "count": 0, "q": 0})
+            e["count"] += a
+            e["q"] += 1
+    md = sorted(mention.values(), key=lambda m: -m["count"])
+    if md:
+        total_ans = len(data["purposes"]) * 24
+        top5 = " · ".join(f"{m['name']} {m['count']}회({m['q']}개 질문)" for m in md[:5])
+        second = f"·{md[1]['name']}" if len(md) > 1 else ""
+        ins.append(
+            '<article class="insight-card" data-insight="mentions"><span class="ic-num">04</span>'
+            f'<h3>AI 6곳 패널 — 질문 7개 {total_ans}개 답변 중 가장 많이 언급된 나라는 {esc(md[0]["name"])}({md[0]["count"]}회)</h3>'
+            f'<p>{esc(top5)}. 질문별 GenRank.com 결과(2026-52주)의 “24개 답변 중 언급” 합계입니다. 상위 2곳({esc(md[0]["name"])}{esc(second)})에 언급이 몰립니다.</p></article>'
+        )
+
+    return (
+        '<div class="paradox-hero" id="paradoxHero">'
+        f'<p class="ph-eyebrow">GenRank.com 국가 순위 상위 {len(top)}곳 × 여권 잔여 유효기간 기준</p>'
+        f'<p class="ph-statement">{hero_statement}</p>'
+        f'<p class="ph-sub">{hero_sub}</p>'
+        '</div>'
+        '<div class="paradox-chart" role="img" aria-label="AI 추천 점수와 나라별 여권 잔여 유효기간 허들 비교 막대그래프">'
+        '<div class="pc-head"><span>순위·나라</span><span>AI 추천 점수(GenRank.com)</span><span>여권 허들</span></div>'
+        f'<ol class="pbars">{"".join(bars)}</ol>'
+        '<div class="paradox-legend"><span><i class="h0"></i>0개월(제한 없음)</span><span><i class="h1"></i>1~3개월</span><span><i class="h6"></i>6개월</span><span>허들 칸 1개 = 1개월</span></div>'
+        '</div>'
+        f'<div class="insights" id="paradoxInsights">{"".join(ins)}</div>'
+    )
+
+
+def jsonld_index(desc: str, faqs: list) -> str:
+    """검색 노출 보강: WebApplication + FAQPage 구조화 데이터(JSON-LD)."""
+    graph = [{
+        "@type": "WebApplication",
+        "name": "여권검산",
+        "alternateName": "AI가 뽑은 나라, 내 여권으로 갈 수 있나",
+        "description": desc,
+        "applicationCategory": "TravelApplication",
+        "operatingSystem": "Web",
+        "inLanguage": "ko",
+        "isAccessibleForFree": True,
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "KRW"},
+        "isBasedOn": CATEGORY_URL,
+    }]
+    if SITE_URL:
+        graph[0]["url"] = f"{SITE_URL}/index.html"
+    graph.append({
+        "@type": "FAQPage",
+        "mainEntity": [
+            {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in faqs
+        ],
+    })
+    payload = {"@context": "https://schema.org", "@graph": graph}
+    body = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    return f'  <script type="application/ld+json">{body}</script>'
 
 
 def build_index(data: dict) -> str:
@@ -652,7 +844,9 @@ def build_index(data: dict) -> str:
         ("여권을 새로 발급받으려면 얼마나 걸리나요?",
          "외교부 안내 기준 근무일 기준 통상 8일(국내)입니다. 성수기에는 지연될 수 있고, 정부24 온라인 재발급은 하루 정도 더 걸릴 수 있습니다. 기존 전자여권 발급 이력이 있으면 정부24에서 온라인 신청이 가능합니다."),
         ("입력한 날짜는 어디로 보내지나요?",
-         "어디로도 보내지 않습니다. 여권 번호·이름·생년월일은 아예 입력하지 않고, 출국일·여행 기간·여권 만료일만 브라우저 안에서 계산합니다. 마지막 검산 설정은 이 브라우저의 localStorage에만 남습니다."),
+         "어디로도 보내지 않습니다. 여권 번호·이름·생년월일은 아예 입력하지 않고, 출국일·여행 기간·여권 만료일만 브라우저 안에서 계산합니다. ‘내 여권 저장’을 누르면 만료일과 별명만 이 브라우저의 localStorage에 남고 서버로 보내지 않습니다. 최근 검산 기록(최대 3건)도 같은 브라우저에만 저장됩니다."),
+        ("GenRank.com API를 실제로 쓰나요?",
+         "네. 페이지를 열 때마다 서버리스 프록시(GET /api/genrank/categories/places-travel-countries/rankings)로 GenRank.com API v2의 이번 주 국가 순위를 읽어 결과 카드·역설 리포트·차트를 그 값으로 만듭니다. 결과 위 상태 막대에 응답 시각·측정 주·받은 국가 수가 표시되고, 연결에 실패하면 실패 사유와 함께 마지막 저장 스냅샷으로 임시 표시 중임을 알려 줍니다. API 키는 서버 환경변수에만 있고 브라우저로 보내지 않습니다."),
         ("AI가 추천한 나라를 그대로 가야 하나요?",
          "아니요. GenRank.com은 AI 서비스 6곳에 질문을 묻고 답변에 나온 나라를 센 ‘AI 추천 순위’입니다. 실제 여행 결정은 제약(예산·일정·동행)에 맞춰 고르시고, 이 검산기는 고른 나라의 여권 조건을 확인하는 데 쓰세요. 나라를 직접 고를 수도 있습니다."),
     ]
@@ -660,6 +854,7 @@ def build_index(data: dict) -> str:
         f'<details class="faq"><summary>{esc(q)}</summary><div class="faq-a"><p>{esc(a)}</p></div></details>'
         for q, a in faqs
     )
+    jsonld = jsonld_index(desc, faqs)
 
     html_doc = f"""<!doctype html>
 <html lang="ko">
@@ -672,6 +867,7 @@ def build_index(data: dict) -> str:
   <link rel="manifest" href="site.webmanifest">
   <link rel="preload" href="assets/fonts/Pretendard-Regular.otf" as="font" type="font/otf" crossorigin>
   <link rel="stylesheet" href="assets/styles.css">
+{jsonld}
 </head>
 <body>
 <a class="skip-link" href="#checker">검산기로 바로 가기</a>
@@ -680,13 +876,14 @@ def build_index(data: dict) -> str:
 <main>
   <section class="hero wrap" aria-labelledby="heroTitle">
     <div class="hero-copy">
-      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 · 외교부 출입국정보 {FETCHED_AT} 대조</p>
+      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span>GenRank.com <span data-week-label>{EDITION_WEEK}</span>주 · 실시간 API v2 · 외교부 출입국정보 {FETCHED_AT} 대조</span></p>
       <h1 id="heroTitle">AI가 1위로 꼽은 나라,<br><em>내 여권</em>으로 갈 수 있나.</h1>
       <p class="lede">출국일과 여권 만료일을 넣으면, GenRank.com이 AI 6곳의 답에서 뽑은 나라별로 <strong>여권 잔여 유효기간</strong>을 30초 만에 검산합니다. 예약 버튼을 누르기 전에요.</p>
       <ul class="hero-points">
+        <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 연결 실패 사유와 저장 스냅샷 대체를 화면에 그대로 표시</span></li>
         <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
         <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
-        <li>{CHECK_SVG}<span>입력한 날짜는 브라우저 밖으로 나가지 않음 · 이름·여권번호 입력 없음</span></li>
+        <li>{CHECK_SVG}<span>내 여권을 저장하면 D-day 상태판과 .ics 리마인더 · 입력한 날짜는 브라우저 밖으로 나가지 않음</span></li>
       </ul>
     </div>
     <aside class="rule-board" aria-label="나라별 여권 기준 비교">
@@ -705,6 +902,8 @@ def build_index(data: dict) -> str:
       <h2 id="checkerTitle">30초 여권 검산</h2>
       <p>여행 목적을 고르고 날짜 세 칸만 채우면 끝. 샘플 5종으로 먼저 해 봐도 됩니다.</p>
     </div>
+
+    {my_passport_html()}
 
     <form id="checkForm" class="check-form" novalidate>
       <fieldset class="purpose-set">
@@ -769,12 +968,25 @@ def build_index(data: dict) -> str:
       {"".join(sample_buttons)}
     </div>
 
+    {api_status_html()}
+
     <div id="result" class="result" hidden aria-live="polite"></div>
+  </section>
+
+  <section id="paradox" class="wrap section paradox" aria-labelledby="paradoxTitle">
+    <div class="section-head">
+      <span class="sec-num">02</span>
+      <h2 id="paradoxTitle">AI 추천 역설 리포트</h2>
+      <p>GenRank.com 국가 순위 상위 10곳과 나라별 여권 규정을 나란히 놓으면 보이는 것 — AI가 많이 꼽을수록 여권을 더 오래 요구합니다.</p>
+    </div>
+    <div id="paradoxBody" class="paradox-body">{_paradox_static(data)}</div>
+    <p class="paradox-status" id="paradoxStatus"><span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com {EDITION_WEEK}주({FETCHED_AT} 확인) 기준 — 페이지가 열리면 GenRank.com API v2 실시간 응답으로 다시 계산합니다.</p>
+    <p class="paradox-foot">계산 방식: 점수 = GenRank.com 국가 카테고리 점수(질문 7개 합산) · 허들 = 외교부·각국 공관 안내의 여권 잔여 유효기간 기준(입국일·출국일 기준, {FETCHED_AT} 확인). 국가 순위는 페이지를 열 때마다 <strong>GenRank.com API v2</strong>(GET /api/genrank/categories/places-travel-countries/rankings)로 다시 읽습니다.</p>
   </section>
 
   <section id="recommend" class="wrap section recommend" aria-labelledby="recommendTitle">
     <div class="section-head">
-      <span class="sec-num">02</span>
+      <span class="sec-num">03</span>
       <h2 id="recommendTitle">이번 주 AI가 꼽은 나라</h2>
       <p>GenRank.com이 AI 서비스 6곳에 같은 질문을 묻고 답변에 나온 나라를 센 결과입니다. 질문마다 1위가 다릅니다.</p>
     </div>
@@ -786,7 +998,7 @@ def build_index(data: dict) -> str:
 
   <section id="rules" class="wrap section rules" aria-labelledby="rulesTitle">
     <div class="section-head">
-      <span class="sec-num">03</span>
+      <span class="sec-num">04</span>
       <h2 id="rulesTitle">나라별 여권 규정</h2>
       <p>GenRank.com 국가 순위 상위 10개 나라와 질문별 추천에 오른 12개 나라의 규정을 {FETCHED_AT}에 확인했습니다.</p>
     </div>
@@ -806,7 +1018,7 @@ def build_index(data: dict) -> str:
 
   <section id="sources" class="wrap section sources" aria-labelledby="sourcesTitle">
     <div class="section-head">
-      <span class="sec-num">04</span>
+      <span class="sec-num">05</span>
       <h2 id="sourcesTitle">데이터와 계산 규칙</h2>
       <p>“이런 것도 되는구나” 싶은 대조를 위해, AI 추천 데이터와 출입국 규정을 한 자리에 놓았습니다.</p>
     </div>
@@ -814,7 +1026,7 @@ def build_index(data: dict) -> str:
       <article class="source-block">
         <h3>① GenRank.com <small>AI 추천 데이터</small></h3>
         <p>GenRank.com은 ChatGPT·네이버 AI 브리핑·Claude·Gemini·구글 AI 개요·네이버 AI탭 6곳에 질문 6,549개를 매주 묻고, 답변에 나온 브랜드를 카테고리 561개로 집계합니다. 이 서비스는 그중 <strong>국가</strong> 카테고리(브랜드 86개)와 7개 질문의 이번 주 순위를 씁니다.</p>
-        <p class="source-meta">측정 주: <strong>{EDITION_WEEK}주</strong> · 에디션 {EDITION_DATE_KO} · 방법론 {METHODOLOGY} · 패널 6곳 · {FETCHED_AT} 스냅샷 확인 · 출처: GenRank.com</p>
+        <p class="source-meta">측정 주: <strong><span data-week-label>{EDITION_WEEK}</span>주</strong> · 에디션 <span data-week-date-ko>{EDITION_DATE_KO}</span> · 방법론 {METHODOLOGY} · 패널 6곳 · 실시간 API v2 응답 기준(연결 실패 시 {FETCHED_AT} 스냅샷) · 출처: GenRank.com</p>
         <ul class="source-links">
           <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a></li>
           <li><a href="{GENRANK_BASE}/ko-kr/q/travel-countries-best-general-2" target="_blank" rel="noopener">질문 예: 첫 해외여행으로 가기 좋은 나라</a></li>
@@ -932,14 +1144,14 @@ def build_country_page(name: str, data: dict) -> str:
   </nav>
 
   <article class="sub-article">
-    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위 · 점수 {cat_item['score']}</p>
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span data-cat-eyebrow="{esc(name)}">GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위 · 점수 {cat_item['score']}</span></p>
     <h1>{esc(name)} 여행, 여권 <em>{esc(c['ruleLabel'])}</em></h1>
     <p class="sub-lede">{esc(c['ruleDetail'])}</p>
 
     <div class="fact-strip">
       <div><span class="fs-k">여권 기준</span><strong>{esc(c['ruleLabel'])}</strong></div>
       <div><span class="fs-k">세는 날</span><strong>{esc(c['basisKo'])}</strong></div>
-      <div><span class="fs-k">GenRank 국가 순위</span><strong>#{cat_item['rank']} · {cat_item['score']}</strong></div>
+      <div><span class="fs-k">GenRank 국가 순위</span><strong data-cat-rank-score="{esc(name)}">#{cat_item['rank']} · {cat_item['score']}</strong></div>
       <div><span class="fs-k">비자</span><strong>{esc(c['visa'])}</strong></div>
     </div>
 
@@ -974,6 +1186,10 @@ def build_country_page(name: str, data: dict) -> str:
 </main>
 
 {footer_html("../")}
+
+<script src="../assets/config.js"></script>
+<script src="../assets/data.js"></script>
+<script src="../assets/app.js"></script>
 </body>
 </html>
 """
@@ -1044,7 +1260,7 @@ def build_purpose_page(p: dict, data: dict) -> str:
   </nav>
 
   <article class="sub-article">
-    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>GenRank.com {EDITION_WEEK}주 질문 순위 · AI 6곳의 답</p>
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span><span>GenRank.com <span data-week-label>{EDITION_WEEK}</span>주 질문 순위 · AI 6곳의 답</span></p>
     <h1>“{esc(p['question'])}”</h1>
     <p class="sub-lede">GenRank.com이 이 질문을 AI 서비스 6곳에 묻고 답변에 나온 나라를 센 결과, 이번 주 1~3위는 <strong>{esc(names)}</strong>입니다. 세 곳의 여권 조건은 서로 다릅니다.</p>
 
@@ -1081,6 +1297,10 @@ def build_purpose_page(p: dict, data: dict) -> str:
 </main>
 
 {footer_html("../")}
+
+<script src="../assets/config.js"></script>
+<script src="../assets/data.js"></script>
+<script src="../assets/app.js"></script>
 </body>
 </html>
 """
