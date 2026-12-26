@@ -57,7 +57,14 @@ os.environ.setdefault("TMPDIR", "/tmp")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-SITE_URL = "https://passport-check-genrank.netlify.app"
+SITE_URL = "https://passport-check-genrank.pages.dev"  # Cloudflare Pages (2026-12-26 이전). .html은 확장자 없는 주소로 308 → pretty URL
+
+
+def public_url(rel: str) -> str:
+    """페이지 파일 경로 → 공개 주소 (index.html → /, countries/japan.html → /countries/japan)."""
+    if rel == "index.html":
+        return f"{SITE_URL}/"
+    return f"{SITE_URL}/{rel[:-5] if rel.endswith('.html') else rel}"
 
 # ---------------------------------------------------------------------------
 # 실시간 API 모의 응답 (실제 v2 응답 형식: meta.generated_at, week_start, total, rankings[])
@@ -375,8 +382,8 @@ def main():
             ck.contains(html, "6곳(57.8%)", "첫 HTML 역설 리포트(스냅샷 기준) 정적 문구")
             ck.contains(html, "application/ld+json", "첫 HTML JSON-LD")
             ck.contains(html, "FAQPage", "JSON-LD FAQPage")
-            ck.contains(html, 'rel="canonical" href="https://passport-check-genrank.netlify.app/index.html"', "canonical 유지")
-            ck.contains(html, 'property="og:url" content="https://passport-check-genrank.netlify.app/index.html"', "og:url 유지")
+            ck.contains(html, f'rel="canonical" href="{SITE_URL}/"', "canonical 유지 (Cloudflare Pages pretty URL)")
+            ck.contains(html, f'property="og:url" content="{SITE_URL}/"', "og:url 유지 (Cloudflare Pages pretty URL)")
             ck.ok("noindex" not in html.lower(), "noindex 없음")
             robots = urllib.request.urlopen(f"{base}/robots.txt", timeout=10).read().decode("utf-8")
             ck.contains(robots, f"Sitemap: {SITE_URL}/sitemap.xml", "robots.txt Sitemap 유지")
@@ -1056,7 +1063,7 @@ def main():
                 ck.ok("noindex" not in body.lower(), f"noindex 없음: {rel}")
                 ck.contains(body, f'rel="canonical" href="{SITE_URL}/', f"canonical 절대 URL: {rel}")
                 # v3: og:url == canonical, og:title == title, 페이지별 고유 절대 주소
-                ck.ok(can and ogu and can.group(1) == ogu.group(1) == f"{SITE_URL}/{rel}", f"canonical == og:url == {rel} (v3)")
+                ck.ok(can and ogu and can.group(1) == ogu.group(1) == public_url(rel), f"canonical == og:url == {rel} (v3)")
                 ck.ok(ogt and t and ogt.group(1).strip() == t.group(1).strip(), f"og:title == title: {rel}")
                 # v3: WebApplication + FAQPage JSON-LD 모든 페이지
                 ld = re.search(r'<script type="application/ld\+json">(.*?)</script>', body, re.S)
@@ -1072,7 +1079,7 @@ def main():
                     except Exception as e:  # noqa: BLE001
                         parsed = None
                 ck.ok(parsed is not None and "WebApplication" in types and "FAQPage" in types, f"WebApplication+FAQPage JSON-LD: {rel} (types={types})")
-                ck.eq(app_url, f"{SITE_URL}/{rel}", f"JSON-LD WebApplication.url == 페이지 주소: {rel}")
+                ck.eq(app_url, public_url(rel), f"JSON-LD WebApplication.url == 페이지 주소: {rel}")
                 faq_n = 0
                 if parsed is not None:
                     for g in parsed.get("@graph", []):
