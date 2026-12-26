@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-여권검산 v2 Playwright 헤드리스 E2E.
+여권검산 v3 Playwright 헤드리스 E2E (v2 전체 유지 + v3 연결점수·첫화면·역설 개선 검사).
+
+v3 추가 검사:
+- (A0) 1280×720 · 390×844 첫 화면 안에 검산기 입력칸·[여권 검산하기]·샘플 버튼이 모두 보임(스크롤 0)
+- (A1) GenRank.com 연결 감사: 결과 카드 점수 옆 인라인 링크(카테고리·이 나라·이 질문), 순위 배지 링크,
+       역설 히어로·막대 10행 각각 나라 링크, 6개월 오해 스트립(4), 질문 칩 8개·질문별 추천 행·규칙 표·출처,
+       #apiStatus·#resultOrigin 링크. 모든 href는 data.js의 검증 URL 집합 안.
+- (A2) ‘내 여권 탈락 점수’ 계산기: 만료일 입력/빠른 버튼에 따라 %·점수·최고 점수 대안이 실시간 재계산
+- (A3) 20개 정적 페이지: canonical·og:url·og:title·WebApplication+FAQPage JSON-LD·고유 title/description
+- (A4) 390·360 전 20페이지 가로 넘침 0 + sticky 바 하단 간섭 없음(padding)
 
 사용법:
     python3 apps/genrank-mvp/tests/e2e.py --evidence evidence
@@ -34,7 +43,7 @@ import socketserver
 import sys
 import threading
 import urllib.request
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # apps/genrank-mvp
@@ -199,6 +208,8 @@ def result_snapshot(page):
             naVerdict: (c.querySelector('.next-actions') || {dataset:{}}).dataset.verdict || '',
             jump: (c.querySelector('[data-jump-country]') || {dataset:{}}).dataset.jumpCountry || '',
             checklistToggle: !!c.querySelector('[data-checklist-toggle]'),
+            nearLinks: [...c.querySelectorAll('.cc-src a')].map(a => a.getAttribute('href') || ''),
+            rankBadgeHref: (c.querySelector('a.cc-rank') || {getAttribute: () => ''}).getAttribute('href') || '',
           })),
           chartSvg: !!document.querySelector('#chart svg'),
           chartRows: document.querySelectorAll('#chart svg title').length,
@@ -297,6 +308,49 @@ def main():
             ck.ok(any("/api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50" in u for u in live_reqs),
                   "브라우저가 요청한 URL = /api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50")
 
+            # ---- v3: data.js 검증 URL 집합 (모든 GenRank 링크 감사의 기준) ----
+            DATA = page.evaluate("() => window.__PASSPORT_CHECK__.DATA")
+            cat_url = DATA["meta"]["categoryUrl"]
+            ent_url = {n: c["entityUrl"] for n, c in DATA["countries"].items()}
+            q_urls = {p["id"]: p["qUrl"] for p in DATA["purposes"]}
+            purp_items = {p["id"]: [it["name"] for it in p["items"]] for p in DATA["purposes"]}
+            allowed_gr = {cat_url, "https://www.genrank.com/methodology"} | set(ent_url.values()) | set(q_urls.values())
+            ck.eq(cat_url, "https://www.genrank.com/ko-kr/c/places-travel-countries", "data.js categoryUrl = 검증된 GenRank 국가 카테고리 URL")
+            ck.eq(len(ent_url), 12, "data.js 나라별 GenRank entityUrl 12개")
+            ck.eq(len(q_urls), 7, "data.js 질문별 GenRank qUrl 7개")
+            today_iso = page.evaluate("() => window.__PASSPORT_CHECK__.today()")
+            summary["v3"] = {"today": today_iso}
+
+            # ---- v3: 1280×720 첫 화면에서 바로 쓰기 ----
+            page.set_viewport_size({"width": 1280, "height": 720})
+            page.wait_for_timeout(300)
+            fb = page.evaluate("""() => { const q = s => { const el = document.querySelector(s); if (!el) return null; const r = el.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right}; };
+                 return {dep: q('#dep'), nights: q('#nights'), exp: q('#exp'), run: q('#runBtn'), sample: q('.sample[data-sample]'), form: q('#checkForm'), api: q('#apiStatus'), vw: window.innerWidth, vh: window.innerHeight}; }""")
+            for key in ("dep", "nights", "exp", "run", "sample"):
+                b = fb[key]
+                ck.ok(b and b["top"] >= 0 and b["bottom"] <= 720 and b["left"] >= 0 and b["right"] <= 1280,
+                      f"1280×720 첫 화면 안에 검산기 '{key}'가 통째로 보임 (box={b})")
+            ck.ok(fb["form"]["top"] < 400, f"1280×720 검산기 폼이 히어로 바로 아래 (form.top={round(fb['form']['top']) if fb['form'] else None})")
+            ck.eq(page.evaluate("() => { const d = document.querySelector('.hero-more'); return d ? d.open : null; }"), False, "설명 불릿은 접힌 details로 결과 아래로 이동")
+            ck.eq(page.locator(".hero .rule-board, .hero .hero-points").count(), 0, "히어로에 규칙 비교판/설명 불릿 없음(간결)")
+            ck.ok(page.evaluate("() => !!document.querySelector('#checker .hero-more .hero-points li')"), "4가지 특징 불릿은 접힌 details 안에 유지")
+            ck.eq(page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth"), 0, "1280 첫 화면 가로 넘침 0")
+            page.screenshot(path=str(ev / "genrank-v3-desktop-fold.png"))
+            ck.ok((ev / "genrank-v3-desktop-fold.png").stat().st_size > 10000, "증거 캡처: genrank-v3-desktop-fold.png")
+            summary["v3"]["desktop_fold"] = {k: (round(v["top"], 1), round(v["bottom"], 1)) if v else None for k, v in fb.items() if isinstance(v, dict)}
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.wait_for_timeout(250)
+
+            # ---- v3: 질문 칩 8개 + GenRank 상태 막대 링크 ----
+            chip_links = page.evaluate("() => [...document.querySelectorAll('#purposeChips .chip-wrap')].map(w => ({btn: w.querySelector('.chip').getAttribute('data-purpose'), href: (w.querySelector('a.chip-src') || {}).href || '', label: (w.querySelector('a.chip-src') || {}).textContent || ''}))")
+            ck.eq(len(chip_links), 8, "질문 칩 8개 모두 옆에 GenRank 링크(↗)를 가짐")
+            ck.ok(all(l["href"] == (cat_url if l["btn"] == "all" else q_urls[l["btn"]]) for l in chip_links), "질문 칩 링크 href = data.js의 카테고리/질문 qUrl")
+            ck.ok(all("↗" in l["label"] for l in chip_links), "질문 칩 링크 라벨에 ↗ 표시")
+            api_link = page.locator("#apiStatus a.api-src")
+            ck.eq(api_link.count(), 1, "#apiStatus에 GenRank 카테고리 원문 링크")
+            ck.eq(api_link.get_attribute("href"), cat_url, "#apiStatus 링크 href = 카테고리 원문")
+            ck.contains(api_link.inner_text(), "GenRank.com 카테고리 원문", "#apiStatus 링크 문구")
+
             # ---- 실시간 API 상태 막대·배지 ----
             bar = page.locator("#apiStatus")
             ck.eq(bar.get_attribute("data-api-state"), "live", "API 상태 막대 data-api-state=live")
@@ -328,6 +382,19 @@ def main():
             ck.contains(robots, f"Sitemap: {SITE_URL}/sitemap.xml", "robots.txt Sitemap 유지")
             sm = urllib.request.urlopen(f"{base}/sitemap.xml", timeout=10).read().decode("utf-8")
             ck.eq(sm.count("<loc>"), 20, "sitemap URL 20개 유지")
+            # ---- v3 정적 첫 HTML: 스트립·탈락 점수 카드·질문 원문 링크 ----
+            ck.contains(html, 'id="hurdleStrip"', "첫 HTML에 6개월 오해 바로잡기 스트립")
+            ck.contains(html, 'id="lossCard"', "첫 HTML에 내 여권 탈락 점수 카드")
+            ck.contains(html, "lossShare", "첫 HTML에 탈락 점수 %(정적)")
+            ck.eq(html.count("chip-src"), 8, "첫 HTML 질문 칩 GenRank 링크 8개")
+            ck.eq(html.count("tbl-gr"), 12, "첫 HTML 규칙 표 나라별 GenRank 링크 12개")
+            ck.eq(html.count("rec-glink"), 7, "첫 HTML 질문별 추천 행 GenRank 질문 링크 7개")
+            ck.eq(html.count('class="rec-item"'), 21, "첫 HTML 질문별 추천 21개 나라 = GenRank 나라 링크")
+            ck.eq(html.count('class="db-link '), 0, "불필요 클래스 없음")
+            idx_links = re.findall(r'href="(https://www\.genrank\.com[^"]*)"', html)
+            ck.ok(len(idx_links) >= 80, f"첫 HTML GenRank.com 링크 {len(idx_links)}개(전 데이터 포인트)")
+            ck.ok(set(idx_links) <= allowed_gr, f"첫 HTML GenRank 링크 전부 검증 URL 집합 안 (밖={sorted(set(idx_links) - allowed_gr)[:3]})")
+            ck.ok('href=""' not in html, "빈 href 없음(index)")
 
             # ---- AI 추천 역설 리포트 (실시간 API 응답으로 재계산) ----
             hero_txt = page.locator("#paradoxHero").inner_text()
@@ -365,16 +432,80 @@ def main():
             ck.contains(page.locator("#paradoxStatus").inner_text(), "2026-53주", "역설 리포트 상태: 2026-53주")
             summary["notes"]["paradox_live_hero"] = hero_txt.replace("\n", " ")[:160]
 
+            # ---- v3: 역설 리포트 GenRank 링크 감사 (히어로·막대 10행·6개월 오해 스트립) ----
+            ph_links = page.evaluate("() => [...document.querySelectorAll('#paradoxHero .ph-links a')].map(a => a.getAttribute('href'))")
+            ck.ok(cat_url in ph_links, "역설 히어로 옆 GenRank 카테고리 순위 원문 링크")
+            pbl = page.evaluate("""() => [...document.querySelectorAll('#paradoxBody .pbar')].map(li => ({name: li.dataset.name, nameHref: (li.querySelector('.pb-name a') || {}).getAttribute ? li.querySelector('.pb-name a').getAttribute('href') : '', linkHref: (li.querySelector('a.pb-link') || {}).getAttribute ? li.querySelector('a.pb-link').getAttribute('href') : '', linkText: (li.querySelector('a.pb-link') || {}).textContent || ''}))""")
+            ck.eq(len(pbl), 10, "역설 막대 10행 모두 링크 요소 존재")
+            ck.ok(all(r["nameHref"] == ent_url[r["name"]] and r["linkHref"] == ent_url[r["name"]] for r in pbl), "역설 막대 10행 각각 그 나라 GenRank 페이지 링크(이름+↗)")
+            ck.ok(all("↗" in r["linkText"] for r in pbl), "역설 막대 각 행 링크 라벨 ↗")
+            ck.eq(page.locator("#paradoxBody .pbar a[href*='genrank.com']").count(), 20, "역설 막대 GenRank 링크 20개(10행×2)")
+            hs = page.evaluate("""() => [...document.querySelectorAll('#hurdleStrip .hs-item')].map(it => ({id: it.dataset.hs, months: it.dataset.months, text: it.innerText || '', hrefs: [...it.querySelectorAll('a')].map(a => a.getAttribute('href'))}))""")
+            ck.eq([h["id"] for h in hs], ["jp", "mv", "sc", "sea"], "6개월 오해 스트립 4칸: 일본·몰디브·셰겐·6개월 8개국")
+            ck.eq([h["months"] for h in hs], ["0", "1", "3", "6"], "스트립 개월 수 0·1·3·6")
+            ck.ok(all(h["hrefs"] and all(u in ent_url.values() for u in h["hrefs"]) for h in hs), "스트립 칸마다 나라 GenRank 페이지 링크(검증 URL)")
+            ck.contains(hs[0]["text"], "일본", "스트립 일본")
+            ck.contains(hs[0]["text"], "#2", "스트립 일본 순위가 실시간 API 값(#2)")
+            ck.contains(hs[0]["text"], "512.3", "스트립 일본 점수가 실시간 API 값(512.3)")
+            ck.contains(hs[3]["text"], "555.1", "스트립 6개월 8개국 최고점 베트남 555.1(실시간 API)")
+            ck.contains(hs[3]["text"], "+6곳", "스트립 6개월 8개국 +6곳 표시")
+
+            # ---- v3: 내 여권 탈락 점수 계산기 (동적) ----
+            four_exp = (date.fromisoformat(today_iso) + timedelta(days=122)).isoformat()
+            page.locator("#lossExp").fill(four_exp)
+            page.wait_for_timeout(200)
+            exp4 = page.evaluate("(e) => window.__PASSPORT_CHECK__.loss(e)", four_exp)
+            ck.ok(exp4["failSum"] > 0 and 0 < exp4["share"] < 100, f"탈락 점수 계산: 4개월 남음 → 일부 탈락 (share={exp4['share']:.1f})")
+            ck.eq(page.locator("#lossShare").inner_text(), f"{exp4['share']:.1f}%", "탈락 점수 % 동적 표시")
+            ck.contains(page.locator("#lossPoints").inner_text(), f"{exp4['failSum']:,.1f}점", "탈락 점수 합계(콤마) 동적 표시")
+            ck.contains(page.locator("#lossLine").inner_text(), four_exp, "탈락 점수 문장에 내 여권 만료일")
+            ck.contains(page.locator("#lossLine").inner_text(), f"{exp4['share']:.1f}%", "탈락 점수 문장에 %")
+            ck.eq(page.locator("#lossFailList .lr-item").count(), len(exp4["fails"]), "입국 불가 목록 개수 = 계산값")
+            ck.eq(page.locator("#lossOkList .lr-item").count(), len(exp4["oks"]), "갈 수 있는 곳 목록 개수 = 계산값")
+            ck.contains(page.locator("#lossSub").inner_text(), f"최고 점수는 {exp4['best']['name']}", "갈 수 있는 최고 점수 1위 표시")
+            ck.eq(page.locator("#lossFailList a").count(), len(exp4["fails"]), "탈락 목록 나라마다 GenRank 링크")
+            loss_hrefs = page.evaluate("() => [...document.querySelectorAll('#lossCard a')].map(a => a.getAttribute('href'))")
+            ck.ok(loss_hrefs and set(loss_hrefs) <= allowed_gr and all(loss_hrefs), "탈락 점수 카드 링크 전부 검증 GenRank URL")
+            # 1개월 남음 → 전부 탈락
+            page.locator('[data-loss-quick="30"]').click()
+            page.wait_for_timeout(200)
+            one_exp = page.evaluate("() => window.__PASSPORT_CHECK__.lossExpValue()")
+            exp1 = page.evaluate("(e) => window.__PASSPORT_CHECK__.loss(e)", one_exp)
+            ck.eq(one_exp, (date.fromisoformat(today_iso) + timedelta(days=30)).isoformat(), "빠른 버튼 '1개월 남음' = 오늘+30일")
+            ck.eq(page.locator("#lossExp").input_value(), one_exp, "빠른 버튼이 만료일 입력칸도 채움")
+            ck.eq(page.locator("#lossShare").inner_text(), f"{exp1['share']:.1f}%", "1개월 남음 → 탈락 % 재계산")
+            ck.contains(page.locator("#lossSub").inner_text(), "모두 불가", "전부 탈락 시 재발급 안내")
+            # 6개월 남음 → 6개월 기준만 탈락
+            page.locator('[data-loss-quick="182"]').click()
+            page.wait_for_timeout(200)
+            six_exp = page.evaluate("() => window.__PASSPORT_CHECK__.lossExpValue()")
+            exp6 = page.evaluate("(e) => window.__PASSPORT_CHECK__.loss(e)", six_exp)
+            ck.eq(page.locator("#lossShare").inner_text(), f"{exp6['share']:.1f}%", "6개월 남음 → 탈락 % 재계산")
+            ck.ok(exp6["share"] < exp1["share"], "6개월 남음이 1개월 남음보다 탈락 % 낮음")
+            ck.ok(all(r["months"] >= 6 for r in exp6["fails"]), "6개월 남음이면 탈락은 6개월 기준 나라뿐")
+            summary["v3"]["loss"] = {"exp4": {"exp": four_exp, "share": round(exp4["share"], 1), "failSum": round(exp4["failSum"], 1), "best": exp4["best"]["name"] if exp4["best"] else None},
+                                      "exp1": {"share": round(exp1["share"], 1)}, "exp6": {"share": round(exp6["share"], 1)}}
+
+            # ---- v3: 탈락 점수 동적 캡처용 상태 복원(오늘+122일) ----
+            page.locator("#lossExp").fill(four_exp)
+            page.wait_for_timeout(200)
+
             # ---- 스크린샷: 홈 / 역설 리포트 ----
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(250)
-            shot = ev / "genrank-v2-desktop-home.png"
+            shot = ev / "genrank-v3-desktop-home.png"
             page.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             page.locator("#paradox").scroll_into_view_if_needed()
             page.wait_for_timeout(350)
-            shot = ev / "genrank-v2-desktop-insights.png"
+            shot = ev / "genrank-v3-desktop-insights.png"
             page.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            shot = ev / "genrank-v3-desktop-paradox.png"
+            page.evaluate("() => { const t = document.querySelector('.topbar'); if (t) t.style.position = 'static'; window.scrollTo(0, 0); }")
+            page.wait_for_timeout(200)
+            page.locator("#paradox").screenshot(path=str(shot))
+            page.evaluate("() => { const t = document.querySelector('.topbar'); if (t) t.style.position = ''; }")
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
             # ---- 인기 전체 결과: API 응답이 순위·점수를 만든다 ----
@@ -399,10 +530,15 @@ def main():
             ck.contains(s["sticky"], "5/5 가능", "sticky 판정 요약 바 내용")
             ck.contains(s["sticky"], "베트남 가능", "sticky 판정 요약 바 나라별 판정")
             summary["notes"]["live_popular_order"] = [c["name"] for c in s["cards"]]
+            # ---- v3: 결과 카드 점수·순위 옆 GenRank 링크 ----
+            ck.eq([c["nearLinks"] for c in s["cards"]], [[cat_url, ent_url[c["name"]]] for c in s["cards"]], "인기 전체 카드마다 점수 옆 [GenRank 카테고리]+[이 나라 GenRank 페이지]")
+            ck.ok(all(c["rankBadgeHref"] == cat_url for c in s["cards"]), "인기 전체 카드 순위 배지 → GenRank 카테고리 링크")
+            origin_links = page.evaluate("() => [...document.querySelectorAll('#resultOrigin a')].map(a => a.getAttribute('href'))")
+            ck.ok(cat_url in origin_links, "#resultOrigin에 GenRank 카테고리 원문 링크")
 
             page.locator("#apiStatus").scroll_into_view_if_needed()
             page.wait_for_timeout(300)
-            shot = ev / "genrank-v2-desktop-result.png"
+            shot = ev / "genrank-v3-desktop-result.png"
             page.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
@@ -437,6 +573,24 @@ def main():
             ck.contains(ics, "BEGIN:VCALENDAR", ".ics VCALENDAR")
             ck.contains(ics, "DTSTART;VALUE=DATE:20280101", ".ics 여권 만료일")
             ck.contains(ics, "출국일 — 여권검산", ".ics 출국일")
+            # ---- v3: 공유 링크 복사 (URL 쿼리 상태 유지) ----
+            ck.contains(page.url, "purpose=all", "URL 상태: purpose=all")
+            ck.contains(page.url, "dep=2027-01-10", "URL 상태: dep=2027-01-10")
+            ck.contains(page.url, "nights=3", "URL 상태: nights=3")
+            ck.contains(page.url, "exp=2028-01-01", "URL 상태: exp=2028-01-01")
+            ck.eq(page.locator("#shareBtn").inner_text().strip(), "공유 링크 복사", "공유 링크 복사 버튼")
+            page.locator("#shareBtn").click()
+            page.wait_for_function("() => document.querySelector('#copyStatus').textContent.includes('공유 링크')", timeout=4000)
+            clip2 = None
+            try:
+                clip2 = page.evaluate("navigator.clipboard.readText()")
+            except Exception as e:  # noqa: BLE001
+                ck.notes.append("clipboard readText 실패(share): " + str(e)[:120])
+            if clip2 is not None:
+                ck.contains(clip2, "dep=2027-01-10", "공유 링크 클립보드: dep")
+                ck.contains(clip2, "exp=2028-01-01", "공유 링크 클립보드: exp")
+                ck.contains(clip2, "purpose=all", "공유 링크 클립보드: purpose")
+                ck.contains(clip2, "#checker", "공유 링크 클립보드: #checker")
 
             # ---- 샘플 5종 (질문별 스냅샷 + 실시간 국가 순위) ----
             samples = [
@@ -485,6 +639,20 @@ def main():
             ck.contains(detail_href, "countries/japan.html?dep=2027-03-12", "가능 카드 상세 규정 링크에 현재 조건")
             gov_href = page.locator('.country-card[data-country="대만"] .next-actions a[href*="gov.kr"]').get_attribute("href")
             ck.contains(gov_href, "gov.kr", "불가 카드 정부24 href")
+
+            # ---- v3: 질문 모드 결과 카드 인라인 GenRank 링크(카테고리·이 나라·이 질문) ----
+            ck.eq(s["cards"][0]["nearLinks"], [cat_url, ent_url["일본"], q_urls["first"]], "질문 카드(일본): 점수 옆 GenRank 카테고리·이 나라·이 질문 페이지 3링크")
+            ck.ok(all(c["nearLinks"] == [cat_url, ent_url[c["name"]], q_urls["first"]] for c in s["cards"]), "질문 카드 3장 모두 3종 GenRank 링크")
+            ck.ok(all(len(c["nearLinks"]) == 3 and all(c["nearLinks"]) for c in s["cards"]), "질문 카드 GenRank 링크 빈 href 없음")
+            ck.ok(all(c["rankBadgeHref"] == q_urls["first"] for c in s["cards"]), "질문 카드 순위 배지 → 이 질문 GenRank 페이지")
+            ck.eq(page.locator(".country-card .cc-src a").count(), 9, "질문 모드 결과 카드 인라인 GenRank 링크 9개(3장×3)")
+            tokyo_origin_links = page.evaluate("() => [...document.querySelectorAll('#resultOrigin a')].map(a => a.getAttribute('href'))")
+            ck.ok(q_urls["first"] in tokyo_origin_links and cat_url in tokyo_origin_links, "#resultOrigin에 질문·카테고리 GenRank 링크")
+            page.evaluate("() => { const el = document.querySelector('.country-card'); el.scrollIntoView({block: 'center'}); }")
+            page.wait_for_timeout(350)
+            shot = ev / "genrank-v3-desktop-result-card.png"
+            page.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
             # 체크리스트 토글 + 저장
             page.locator('.country-card[data-country="일본"] [data-checklist-toggle]').click()
@@ -570,6 +738,11 @@ def main():
             ck.contains(page.locator("#paradoxSavedNote").inner_text(), "저장한 여권(2027-08-20 만료)", "역설 리포트: 저장 여권 동적 문구")
             ck.contains(page.locator("#paradoxSavedNote").inner_text(), "상위 10곳 중", "역설 리포트: 저장 여권 기준 가능 수")
             summary["notes"]["dday_summary"] = page.locator("#ddaySummary").inner_text()
+            # ---- v3: 저장한 여권이 탈락 점수 계산기 기본값으로 ----
+            ck.eq(page.locator("#lossExp").input_value(), "2027-08-20", "저장한 여권(2027-08-20)이 탈락 점수 계산기 만료일 기본값")
+            sav_loss = page.evaluate("() => window.__PASSPORT_CHECK__.loss('2027-08-20')")
+            ck.eq(page.locator("#lossShare").inner_text(), f"{sav_loss['share']:.1f}%", "저장 여권 기준 탈락 % 재계산")
+            ck.eq(sav_loss["share"], 0.0, "2027-08-20 만료는 상위 10곳 전부 가능(탈락 0%)")
 
             # D-day .ics 2종
             with page.expect_download(timeout=6000) as dl_info:
@@ -630,9 +803,25 @@ def main():
             wait_api(page, "live")
             ov = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
             ck.ok(ov <= 0, f"데스크톱 1280 가로 넘침 0 (실제 {ov}px)")
-            box_hero = page.locator(".hero-copy").bounding_box()
-            box_board = page.locator(".rule-board").bounding_box()
-            ck.ok(box_board and box_hero and box_board["x"] > box_hero["x"] + 300, "데스크톱 히어로 2단 배치")
+            page.locator('.sample[data-sample="tokyo"]').click()
+            wait_result(page)
+            ck.eq(page.locator(".hero .rule-board").count(), 0, "히어로에서 규칙 비교판 제거(검산기 즉시 노출)")
+            ck.eq(page.locator("#paradox #hurdleStrip").count(), 1, "6개월 오해 바로잡기 스트립은 역설 리포트 안")
+            box_cards = page.locator(".result-cards").bounding_box()
+            box_side = page.locator(".result-side").bounding_box()
+            ck.ok(box_cards and box_side and box_side["x"] > box_cards["x"] + 300, "데스크톱 결과 2단 배치 유지")
+
+            # ---- v3: 직접 고른 나라 모드 GenRank 링크 ----
+            page.locator("#resetBtn").click()
+            page.wait_for_timeout(120)
+            fill_form(page, country="japan", dep="2027-03-12", nights=3, exp="2027-08-20")
+            click_run(page)
+            wait_result(page)
+            sd = result_snapshot(page)
+            ck.eq([c["name"] for c in sd["cards"]], ["일본"], "직접 선택 모드 결과 = 일본 1장")
+            ck.eq(sd["cards"][0]["nearLinks"], [cat_url, ent_url["일본"]], "직접 선택 카드: 점수 옆 GenRank 카테고리·이 나라 페이지 2링크")
+            ck.eq(sd["cards"][0]["rankBadgeHref"], cat_url, "직접 선택 카드 순위 배지 → GenRank 카테고리")
+            ck.contains(page.url, "country=japan", "URL 상태: country=japan")
             ctx.close()
 
             # =====================================================================
@@ -679,10 +868,12 @@ def main():
             ck.contains(es["eyebrow"], "스냅샷 대체 · API 실패", "[500] 결과 eyebrow 스냅샷 대체")
             ck.contains(es["note"], "GenRank.com", "[500] 결과 주석 출처")
             ck.eq([c["verdict"] for c in es["cards"]], ["pass"] * 5, "[500] 스냅샷 대체 결과 판정 정상")
+            ck.eq(ep.locator("#apiStatus a.api-src").get_attribute("href"), cat_url, "[500] 오류 배너에도 GenRank 카테고리 원문 링크 유지")
+            ck.ok(es["cards"] and all(len(c["nearLinks"]) == 2 and all(c["nearLinks"]) for c in es["cards"]), "[500] 스냅샷 대체 카드에도 인라인 GenRank 링크 2개씩")
 
             ep.locator("#apiStatus").scroll_into_view_if_needed()
             ep.wait_for_timeout(300)
-            shot = ev / "genrank-v2-api-error.png"
+            shot = ev / "genrank-v3-api-error.png"
             ep.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             summary["notes"]["api_error_banner"] = ebar_txt.replace("\n", " ")
@@ -727,9 +918,24 @@ def main():
             y_chk = mp.locator("#checker").bounding_box()["y"]
             summary["mobile_checker_y"] = round(y_chk, 1)
 
-            shot = ev / "genrank-v2-mobile.png"
+            shot = ev / "genrank-v3-mobile.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
+            # ---- v3: 390×844 첫 화면에서 바로 쓰기 ----
+            mf = mp.evaluate("""() => { const q = s => { const el = document.querySelector(s); if (!el) return null; const r = el.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right}; };
+                 return {dep: q('#dep'), nights: q('#nights'), exp: q('#exp'), run: q('#runBtn'), sample: q('.sample[data-sample]'), api: q('#apiStatus'), checker: q('#checker'), hero: q('.hero'), vh: window.innerHeight, vw: window.innerWidth}; }""")
+            for key in ("dep", "nights", "exp", "run", "sample", "api"):
+                b = mf[key]
+                ck.ok(b and b["top"] >= 0 and b["bottom"] <= 844 and b["left"] >= 0 and b["right"] <= 390,
+                      f"390×844 첫 화면 안에 '{key}'가 통째로 보임 (box={b})")
+            ck.ok(mf["checker"]["top"] < 260, f"390×844 검산기 섹션 상단 < 260px (top={round(mf['checker']['top'])}px)")
+            ck.ok(mf["hero"]["bottom"] < 200, f"390×844 히어로가 짧음 (bottom={round(mf['hero']['bottom'])}px)")
+            ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth"), 0, "390 첫 화면 가로 넘침 0")
+            shot = ev / "genrank-v3-mobile-fold.png"
+            mp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            summary["v3"]["mobile_fold"] = {k: (round(v["top"], 1), round(v["bottom"], 1)) if v else None for k, v in mf.items() if isinstance(v, dict)}
 
             # 모바일: 내 여권 저장 → D-day 상태판
             mp.locator("#passExp").scroll_into_view_if_needed()
@@ -741,13 +947,13 @@ def main():
             ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 D-day 상태판 가로 넘침 0")
             mp.locator("#ddayPanel").scroll_into_view_if_needed()
             mp.wait_for_timeout(300)
-            shot = ev / "genrank-v2-mobile-dday.png"
+            shot = ev / "genrank-v3-mobile-dday.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
             # 탭 영역 44px 이상
             small = mp.evaluate(
-                """() => [...document.querySelectorAll('.sample, .chip, .btn, .na-btn, .api-btn, .hist-load, .mp-fields input, #dep, #exp, #nights, #countryPick, .check-line, .checklist label')]
+                """() => [...document.querySelectorAll('.sample, .chip, .chip-src, .btn, .na-btn, .api-btn, .loss-q, .loss-field input, .hist-load, .mp-fields input, #dep, #exp, #nights, #countryPick, .check-line, .checklist label')]
                      .filter(el => el.offsetParent !== null)
                      .map(el => ({tag: el.id || el.className, h: Math.round(el.getBoundingClientRect().height)}))
                      .filter(x => x.h < 44)"""
@@ -769,7 +975,7 @@ def main():
             box = mp.locator("#stickyVerdict").bounding_box()
             vh = 844
             ck.ok(box and 0 <= box["y"] < vh and vh - 24 <= box["y"] + box["height"] <= vh, f"모바일 결과 스크롤 중 sticky 바가 뷰포트 하단에 고정 (box={box})")
-            shot = ev / "genrank-v2-mobile-result.png"
+            shot = ev / "genrank-v3-mobile-result.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
@@ -786,9 +992,35 @@ def main():
             mp.locator("#paradox").scroll_into_view_if_needed()
             mp.wait_for_timeout(300)
             ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, True, "모바일 390 역설 리포트 가로 넘침 0")
-            shot = ev / "genrank-v2-mobile-insights.png"
+            shot = ev / "genrank-v3-mobile-insights.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
+            # ---- v3: sticky 바 하단 간섭 없음 (padding-bottom·스크롤 여유) ----
+            mp.goto(url, wait_until="load")
+            wait_api(mp, "live")
+            mp.locator('.sample[data-sample="winter"]').click()
+            wait_result(mp)
+            ck.ok(mp.evaluate("() => parseFloat(getComputedStyle(document.querySelector('#result')).paddingBottom) >= 8"), "모바일 결과에 sticky 바용 padding-bottom ≥ 8px")
+            ck.ok(mp.evaluate("() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom || getComputedStyle(document.documentElement).scrollPaddingBottom) >= 0"), "scroll-padding 설정")
+            mp.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+            mp.wait_for_timeout(400)
+            gap = mp.evaluate("""() => { const s = document.querySelector('#stickyVerdict').getBoundingClientRect(); const f = document.querySelector('.site-footer').getBoundingClientRect(); return {sb: s.bottom, ft: f.top, vh: window.innerHeight}; }""")
+            ck.ok(gap["ft"] < gap["vh"] and gap["sb"] <= gap["ft"] + 1, f"모바일 페이지 끝에서 sticky 바가 푸터를 가리지 않음 (sticky.bottom={round(gap['sb'])}, footer.top={round(gap['ft'])})")
+
+            # ---- v3: 390·360 전 20페이지 가로 넘침 0 ----
+            all_pages = ["index.html"] + [f"countries/{f.name}" for f in sorted((ROOT / "countries").glob("*.html"))] + [f"purposes/{f.name}" for f in sorted((ROOT / "purposes").glob("*.html"))]
+            over_bad = []
+            for w in (390, 360):
+                mp.set_viewport_size({"width": w, "height": 800})
+                for rel in all_pages:
+                    mp.goto(f"{base}/{rel}", wait_until="load")
+                    mp.wait_for_timeout(260)
+                    ov = mp.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+                    if ov > 0:
+                        over_bad.append((w, rel, ov))
+            ck.eq(over_bad, [], f"모든 20페이지 390·360 가로 넘침 0 (위반={over_bad[:5]})")
+            summary["v3"]["mobile_overflow_pages"] = {"checked": len(all_pages) * 2, "bad": over_bad}
             mctx.close()
 
             # =====================================================================
@@ -799,7 +1031,7 @@ def main():
             ck.eq(len(country_pages), 12, "나라 페이지 12개")
             ck.eq(len(purpose_pages), 7, "질문 페이지 7개")
             all_pages = [ROOT / "index.html"] + country_pages + purpose_pages
-            pmeta = {"checked": 0, "titles": {}, "bad": []}
+            pmeta = {"checked": 0, "titles": {}, "descs": {}, "bad": [], "jsonld": {}, "genrank_links": {}}
             for f in all_pages:
                 rel = f.relative_to(ROOT).as_posix()
                 with urllib.request.urlopen(f"{base}/{rel}", timeout=10) as r:
@@ -808,10 +1040,14 @@ def main():
                 t = re.search(r"<title>(.*?)</title>", body, re.S)
                 d = re.search(r'<meta name="description" content="([^"]+)"', body)
                 og = re.search(r'<meta property="og:image" content="([^"]+)"', body)
+                ogt = re.search(r'<meta property="og:title" content="([^"]+)"', body)
+                ogu = re.search(r'<meta property="og:url" content="([^"]+)"', body)
+                can = re.search(r'<link rel="canonical" href="([^"]+)"', body)
                 h1 = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
                 good = code == 200 and bool(t and t.group(1).strip()) and bool(d and d.group(1).strip()) and bool(og) and bool(h1)
                 pmeta["checked"] += 1
                 pmeta["titles"][rel] = (t.group(1).strip() if t else "")
+                pmeta["descs"][rel] = (d.group(1).strip() if d else "")
                 if not good:
                     pmeta["bad"].append(rel)
                     ck.ok(False, f"페이지 메타 누락/오류: {rel}")
@@ -819,7 +1055,44 @@ def main():
                     ck.ok(True, f"페이지 메타 {rel}")
                 ck.ok("noindex" not in body.lower(), f"noindex 없음: {rel}")
                 ck.contains(body, f'rel="canonical" href="{SITE_URL}/', f"canonical 절대 URL: {rel}")
-            summary["pages"] = {"checked": pmeta["checked"], "bad": pmeta["bad"]}
+                # v3: og:url == canonical, og:title == title, 페이지별 고유 절대 주소
+                ck.ok(can and ogu and can.group(1) == ogu.group(1) == f"{SITE_URL}/{rel}", f"canonical == og:url == {rel} (v3)")
+                ck.ok(ogt and t and ogt.group(1).strip() == t.group(1).strip(), f"og:title == title: {rel}")
+                # v3: WebApplication + FAQPage JSON-LD 모든 페이지
+                ld = re.search(r'<script type="application/ld\+json">(.*?)</script>', body, re.S)
+                parsed, types, app_url = None, [], ""
+                if ld:
+                    try:
+                        parsed = json.loads(ld.group(1))
+                        graph = parsed.get("@graph", [])
+                        types = [g.get("@type") for g in graph]
+                        for g in graph:
+                            if g.get("@type") == "WebApplication":
+                                app_url = g.get("url", "")
+                    except Exception as e:  # noqa: BLE001
+                        parsed = None
+                ck.ok(parsed is not None and "WebApplication" in types and "FAQPage" in types, f"WebApplication+FAQPage JSON-LD: {rel} (types={types})")
+                ck.eq(app_url, f"{SITE_URL}/{rel}", f"JSON-LD WebApplication.url == 페이지 주소: {rel}")
+                faq_n = 0
+                if parsed is not None:
+                    for g in parsed.get("@graph", []):
+                        if g.get("@type") == "FAQPage":
+                            faq_n = len(g.get("mainEntity", []))
+                ck.ok(faq_n >= 3, f"FAQPage 질문 {faq_n}개(≥3): {rel}")
+                pmeta["jsonld"][rel] = {"types": types, "faq": faq_n}
+                # v3: 페이지의 모든 GenRank 링크가 data.js 검증 URL 집합 안 + 빈 href 없음
+                g_hrefs = re.findall(r'href="(https://www\.genrank\.com[^"]*)"', body)
+                pmeta["genrank_links"][rel] = len(g_hrefs)
+                ck.ok(len(g_hrefs) > 0, f"GenRank.com 링크 존재: {rel} ({len(g_hrefs)}개)")
+                ck.ok(set(g_hrefs) <= allowed_gr, f"GenRank 링크 전부 검증 URL 집합 안: {rel} (밖={sorted(set(g_hrefs) - allowed_gr)[:2]})")
+                ck.ok('href=""' not in body, f"빈 href 없음: {rel}")
+            ck.eq(len(set(pmeta["titles"].values())), 20, "20페이지 title 모두 고유")
+            ck.eq(len(set(pmeta["descs"].values())), 20, "20페이지 description 모두 고유")
+            ck.ok(all(n > 0 for n in pmeta["genrank_links"].values()), "20페이지 모두 GenRank.com 링크 보유")
+            summary["pages"] = {"checked": pmeta["checked"], "bad": pmeta["bad"], "min_genrank_links": min(pmeta["genrank_links"].values()),
+                                "total_genrank_links": sum(pmeta["genrank_links"].values())}
+            summary["v3"]["jsonld_pages"] = len(pmeta["jsonld"])
+            summary["v3"]["genrank_links_per_page"] = pmeta["genrank_links"]
 
             index_html = (ROOT / "index.html").read_text(encoding="utf-8")
             hrefs = sorted(set(re.findall(r'href="([^"]+)"', index_html)))
@@ -853,10 +1126,30 @@ def main():
             sp.wait_for_function("() => document.querySelector('#modeBadge').getAttribute('data-mode') === 'live'", timeout=8000)
             ck.eq(sp.locator('[data-cat-rank-score="일본"]').inner_text(), "#2 · 512.3", "나라 페이지 국가 순위·점수 실시간 API 반영")
             ck.contains(sp.locator('[data-cat-eyebrow="일본"]').inner_text(), "점수 512.3 (실시간 API)", "나라 페이지 eyebrow 실시간 API 반영")
+            # ---- v3: 나라 페이지 순위·점수 통계 옆 GenRank 링크 ----
+            ck.eq(sp.locator("#grLinks a").count(), 2, "나라 페이지: 'GenRank에서 보기' + '국가 카테고리 순위' 버튼 2개")
+            ck.eq(sp.locator("#grLinks a").nth(0).get_attribute("href"), ent_url["일본"], "나라 페이지 GenRank에서 보기 href = 일본 entityUrl")
+            ck.eq(sp.locator("#grLinks a").nth(1).get_attribute("href"), cat_url, "나라 페이지 카테고리 순위 href = categoryUrl")
+            ck.eq(sp.locator('a[data-cat-rank-score="일본"]').get_attribute("href"), cat_url, "나라 페이지 국가 순위 통계 자체가 GenRank 카테고리 링크")
+            ck.ok(sp.locator(".country-qlist a[href*='genrank.com']").count() >= 2, "나라 페이지 질문별 순위 행마다 GenRank 질문 링크")
+            ck.ok(sp.locator(".country-qlist .qr-go").count() >= 2, "나라 페이지 질문 행 'GenRank ↗' 표시")
+            ck.eq(sp.locator(".eyebrow-link").get_attribute("href"), cat_url, "나라 페이지 eyebrow 옆 GenRank 카테고리 링크")
             sp.wait_for_timeout(200)
-            shot = ev / "genrank-v2-country-japan.png"
+            shot = ev / "genrank-v3-country-japan.png"
             sp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
+            # ---- v3: 질문(목적) 페이지 질문 제목·점수 옆 GenRank 링크 ----
+            sp.goto(f"{base}/purposes/winter-warm.html", wait_until="load")
+            sp.wait_for_function("() => document.querySelector('#modeBadge').getAttribute('data-mode') === 'live'", timeout=8000)
+            sp.wait_for_timeout(200)
+            ck.eq(sp.locator(".p-glinks a").count(), 2, "질문 페이지: 질문 제목 옆 GenRank 질문·카테고리 버튼 2개")
+            ck.eq(sp.locator(".p-glinks a").nth(0).get_attribute("href"), q_urls["winter"], "질문 페이지 GenRank 질문 페이지 href = qUrl")
+            ck.eq(sp.locator(".p-glinks a").nth(1).get_attribute("href"), cat_url, "질문 페이지 카테고리 순위 href = categoryUrl")
+            ck.eq([sp.locator(".p-score").nth(i).get_attribute("href") for i in range(3)], [ent_url[n] for n in purp_items["winter"]], "질문 페이지 추천 3곳 점수 = 각 나라 GenRank 링크")
+            ck.ok(all(sp.locator(".p-country").nth(i).locator(f"a[href='{q_urls['winter']}']").count() >= 1 for i in range(3)), "질문 페이지 카드마다 이 질문 GenRank 링크")
+            ck.ok(sp.locator(".p-country").nth(0).locator(f"a[href='{ent_url['태국']}']").count() >= 1, "질문 페이지 카드에 나라 GenRank 링크")
+            ck.eq(sp.locator(".rules-table.compact tbody th a[href*='genrank.com']").count(), 3, "질문 페이지 예시 표 나라 이름 = GenRank 링크")
             sctx.close()
             browser.close()
     finally:
