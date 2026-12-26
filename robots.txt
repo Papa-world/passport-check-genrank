@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://passport-check-genrank.netlify.app/sitemap.xml
