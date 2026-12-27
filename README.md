@@ -3,6 +3,14 @@
 > GenRank.com 개발·영상 공모전 2027 · 개발 트랙 출품작 (MVP)
 > GenRank.com 2026-52주(2026-12-20 에디션) + 외교부 해외안전여행·각국 공관 여권 규정(2026-12-25 확인)
 
+## v4 업데이트 (2026-12-27) — 독창성·새 사실·디자인·OG·안정성 대응
+
+1. **여권 생존 탑승권 / 탈락 영수증 (`#receiptCard`)** — 검산 결과 바로 아래에서 Canvas로 **1080×1350 PNG**를 실제로 그립니다. PASS/DENIED 출입국 도장(AI 1순위 나라 판정), `AI가 꼽은 TOP N 중 내 여권 생존율 XX%`, 탈락한 최고 AI 추천 나라와 부족 일수, 가장 점수 손실이 적은 대안 1곳, 기준일·GenRank 측정 주·`출처: GenRank.com`. `[PNG 저장]`(`canvas.toBlob` → `여권검산_탑승권_{출국일}.png`)·`[공유 링크 복사]`.
+2. **GenRank × 여권 규정 교차 발견 (`#crossInsights`)** — ① AI 추천 착시율(Blind-Spot Index: 6개월 규정 나라 AI 점수 비중 vs 0~3개월 규정 나라 비중, 상위 10곳·상위 50곳 12개국) ② 점수 손실 최소 대안 쌍 TOP 3(문턱 3개월↑ 낮고 점수 차 최소) ③ **골든타임 절벽 타임라인(`#cliffTimeline`)** — 오늘~만료일 사이 6→3→1→0개월 절벽마다 사라지는 AI 점수 비중을 SVG 단계형 차트·정확한 날짜(D-day)로 ④ 한국어·영어(북미)·일본어 GenRank 지수 TOP 10 온도차 × 내 여권 생존율(`language=ko|en|ja` 실제 응답). 전부 실시간 API 재계산, 실패/오프라인 시 스냅샷 표시(2026-12-27 09:39 KST 실측 en/ja 스냅샷 포함).
+3. **안정성 3상태** — `fetch()` 8초 `AbortController`, **1200ms 지연 시 ‘응답이 느립니다’ 안내**(`data-slow`), **HTTP 200 빈 결과 전용 배너**(`data-api-state="empty"`, `EMPTY_RANKINGS`·`EMPTY_FIELDS`·`NO_RANKINGS_FIELD`·`NO_RULE_COUNTRY`, `[다시 시도]`, 스냅샷 임시 표시), 500/네트워크 오류 배너 유지.
+4. **20페이지 고유 OG 이미지** — `scripts/build_og.py`가 `assets/og/`에 1200×630 PNG 20장(`index.png`, `countries-{id}.png` 12, `purposes-{id}.png` 7) 생성. 모든 페이지 `og:image`·`og:image:width/height/type/alt`·`twitter:image`·`canonical` 절대 URL(하위 19페이지의 깨진 `…/../assets/og-image.png` 수정).
+5. 프록시 `functions/api/genrank/[[path]].js`는 `language=ko`(기본)·`en`·`ja`만 통과(그 외 ko 고정).
+
 ## v3 업데이트 (2026-12-26) — 재심사 감점 5종 대응
 
 1. **GenRank.com 연결** — 데이터가 나오는 모든 자리 옆에 원문 링크를 인라인으로 붙였습니다: 결과 카드 순위 배지·점수 옆 `GenRank 카테고리`·`이 나라 GenRank 페이지`·(질문 모드) `이 질문 GenRank 페이지` 칩, 역설 히어로 카테고리 원문, 막대 10행 각 `↗`, 질문 칩 8개 `↗`, 질문별 추천 21개 나라·질문 7개, 규칙 표 12개, 출처 질문 7개, `#apiStatus`·`#resultOrigin` 링크, 나라 페이지 `GenRank에서 보기` 버튼, 질문 페이지 제목 옆 버튼 — **20페이지 합계 338개**(첫 페이지 114개, 전부 `data.js`의 검증 URL).
@@ -138,17 +146,20 @@ genrank-mvp/
 ├─ countries/{id}.html           12개 나라별 규정 페이지(각자 title·description·og:image)
 ├─ purposes/{slug}.html          7개 질문별 AI 추천 3곳 페이지
 ├─ assets/
-│  ├─ styles.css                 Pretendard 기반 에디토리얼 디자인, 390px/1280px 반응형
-│  ├─ app.js                     규칙 엔진·실시간 GenRank API v2(상태 막대·오류 배너)·역설 리포트·내 여권 저장/D-day·카드 다음 행동·차트(SVG)·복사/다운로드(.txt/.ics)·URL/localStorage
-│  ├─ data.js                    GenRank.com 2026-52주 스냅샷 + 나라별 규정 + 샘플 5종
+│  ├─ styles.css                 Pretendard 기반 에디토리얼 디자인, 1020/820/520px 반응형
+│  ├─ app.js                     규칙 엔진·실시간 GenRank API v2(상태 막대·오류/빈 결과/느린 응답)·역설 리포트·교차 발견·탑승권 PNG·내 여권 저장/D-day·카드 다음 행동·차트(SVG)·복사/다운로드(.txt/.ics/.png)·URL/localStorage
+│  ├─ data.js                    GenRank.com 2026-52주 스냅샷 + 나라별 규정 + 샘플 5종 + i18n(en/ja 실측 스냅샷)
 │  ├─ config.js                  proxyBase 설정(배포 기본 "/api/genrank")
-│  ├─ og-image.png               1200×630 공유 그림
+│  ├─ og/                        페이지별 OG 이미지 20장(1200×630 PNG, build_og.py 생성)
+│  ├─ og-image.png               1200×630 공유 그림(v3 이전 공용 — v4부터 미참조)
 │  └─ fonts/                     Pretendard 서브셋(OFL 1.1) — Regular/SemiBold/ExtraBold
-├─ netlify.toml, netlify/functions/genrank.js   실시간 API 프록시(선택)
-├─ scripts/build_site.py         스냅샷 데이터·정적 페이지 빌더
+├─ functions/api/genrank/[[path]].js   Cloudflare Pages Functions 프록시(/api/genrank/*, language=ko|en|ja)
+├─ netlify.toml, netlify/functions/genrank.js   Netlify 프록시(선택·미변경)
+├─ scripts/build_site.py         스냅샷 데이터·정적 페이지 빌더(빌드 시 OG 20장 생성)
+├─ scripts/build_og.py           페이지별 OG 이미지 생성기(Pillow·Pretendard)
 ├─ scripts/refresh_snapshot.py   API 키로 주간 스냅샷 갱신
 ├─ scripts/og.html               OG 이미지 원본
-├─ tests/e2e.py                  Playwright 헤드리스 E2E (샘플 5종·엣지·모바일·링크)
+├─ tests/e2e.py                  Playwright 헤드리스 E2E (v4 1,038검사: 탑승권 PNG·교차 발견·빈결과/느린응답·OG 20장·모바일)
 ├─ robots.txt, site.webmanifest
 └─ README.md
 ```
@@ -175,6 +186,7 @@ python3 apps/genrank-mvp/tests/e2e.py --evidence evidence
 ```
 
 - 샘플 5종 판정·차트·복사·.txt/.ics 다운로드, 직접 입력 엣지(빈 값·만료·6개월 경계·밤 비행기·나라 직접 선택·URL 파라미터), 모바일 390/360 가로 넘침, 내부 링크 19개 페이지 200 확인.
+- v4(2026-12-27): 탑승권 Canvas 1080×1350·PNG 다운로드·공유 링크, 교차 발견 4카드(착시율·대안 쌍·절벽 타임라인 SVG·다국어 온도차), 빈 결과(EMPTY_RANKINGS·EMPTY_FIELDS)·느린 응답 모의, OG 20장 파일·메타, 모바일 390·360 넘침 0 — **1,038/1,038 통과**, 에러 0건.
 - v3(2026-12-26): 첫 화면 접힘(1280×720·390×844), GenRank 링크 감사(카드·역설 행 10·스트립 4·질문 칩 8·추천 7행·규칙 표 12·하위 페이지·20페이지 338개 전부 검증 URL), ‘내 여권 탈락 점수’ 동적 계산(4개월 71.1%·1개월 100%·6개월 58.3%·저장 여권 0.0%), 질문 칩·결과 카드·역설·하위 페이지 링크, 공유 링크 복사, 20페이지 JSON-LD·고유 주소, 390·360 40회 로드 넘침 0 — **627/627 통과**, 콘솔·페이지·네트워크·외부 요청 에러 0건.
 - v2(2026-12-26): **실시간 API 200 모의 응답**(순서·점수·주차·생성 시각을 스냅샷과 다르게 해 결과·역설 리포트가 API를 따르는지 확인), **HTTP 500 모의 응답**(오류 배너·다시 시도·복구), 내 여권 저장·D-day·.ics 2종·최근 검산 기록 3건, 카드 다음 행동(1클릭 대안 이동·체크리스트 저장), 모바일 sticky 판정 바 — **347/347 통과**, 콘솔·페이지·네트워크·외부 요청 에러 0건.
 - 콘솔 에러·페이지 에러·실패 요청·4xx/5xx·외부 요청 0건을 검사합니다.
