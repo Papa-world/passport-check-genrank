@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-여권검산 v3 Playwright 헤드리스 E2E (v2 전체 유지 + v3 연결점수·첫화면·역설 개선 검사).
+여권검산 v4 Playwright 헤드리스 E2E (v3 627검사 전체 유지 + v4 탑승권 PNG·교차 발견·빈결과/느린응답·OG 20장 검사).
 
-v3 추가 검사:
-- (A0) 1280×720 · 390×844 첫 화면 안에 검산기 입력칸·[여권 검산하기]·샘플 버튼이 모두 보임(스크롤 0)
-- (A1) GenRank.com 연결 감사: 결과 카드 점수 옆 인라인 링크(카테고리·이 나라·이 질문), 순위 배지 링크,
-       역설 히어로·막대 10행 각각 나라 링크, 6개월 오해 스트립(4), 질문 칩 8개·질문별 추천 행·규칙 표·출처,
-       #apiStatus·#resultOrigin 링크. 모든 href는 data.js의 검증 URL 집합 안.
-- (A2) ‘내 여권 탈락 점수’ 계산기: 만료일 입력/빠른 버튼에 따라 %·점수·최고 점수 대안이 실시간 재계산
-- (A3) 20개 정적 페이지: canonical·og:url·og:title·WebApplication+FAQPage JSON-LD·고유 title/description
-- (A4) 390·360 전 20페이지 가로 넘침 0 + sticky 바 하단 간섭 없음(padding)
+v4 추가 검사:
+- 탑승권/탈락 영수증(#receiptCard): Canvas 1080×1350 실제 드로잉(픽셀 확인), PNG 다운로드 이벤트·파일 검증, 공유 링크 복사, PASS/DENIED 두 경우
+- 교차 발견(#crossInsights): ① 착시율(점수 비중·차이·배율) ② 대안 쌍 TOP 3 ③ 절벽 타임라인 SVG 스텝 차트·정확한 날짜/D-day ④ 언어별 지수 온도차×생존율
+  — 기대값은 build_site의 규정 엔진으로 테스트가 독립 계산
+- 상태 3종: HTTP 200 빈 결과(rankings [])·빈 필드 → 빈 결과 배너 + [다시 시도] + 스냅샷 임시 표시 / 1.2초 지연 → '응답이 느립니다' / 500 오류(기존)
+- 20페이지 고유 OG 이미지(1200×630 PNG, assets/og/) · og:image·twitter:image 절대 URL · width/height
+- 모바일 390·360 가로 넘침 0(교차 발견·탑승권 포함)
 
 사용법:
     python3 apps/genrank-mvp/tests/e2e.py --evidence evidence
@@ -39,15 +38,20 @@ import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
 import sys
 import threading
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent          # apps/genrank-mvp
 DEFAULT_EVIDENCE = ROOT.parent.parent / "evidence"      # /workspace/evidence
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_site as BS  # noqa: E402  (규정·날짜 계산의 기준 구현 — 기대값 계산에 사용)
+from PIL import Image  # noqa: E402  (다운로드된 PNG·OG 이미지 검증)
 
 # 이 환경의 Chromium이 쓰는 로컬 라이브러리 경로 (없으면 무시)
 _libdir = ROOT.parent.parent / ".local" / "chromium-libs" / "usr" / "lib" / "x86_64-linux-gnu"
@@ -114,6 +118,152 @@ def live_payload():
 
 
 LIVE_PAYLOAD = live_payload()
+
+# v4: 다국어 GenRank 지수 모의 응답 (en=북미, ja=일본어 — 스냅샷·실제와 다른 테스트 값)
+MOCK_I18N = {
+    "en": {
+        "meta": {"generated_at": "2026-12-27T01:00:00.000Z", "api_version": "v2", "week_start": "2026-11-29"},
+        "week_start": "2026-11-29", "total": 83,
+        "rankings": [
+            {"rank": 1, "name": "Japan", "score": 400.0}, {"rank": 2, "name": "Portugal", "score": 300.0},
+            {"rank": 3, "name": "Italy", "score": 250.0}, {"rank": 4, "name": "Spain", "score": 240.0},
+            {"rank": 5, "name": "Mexico", "score": 200.0}, {"rank": 6, "name": "Vietnam", "score": 180.0},
+            {"rank": 7, "name": "Thailand", "score": 150.0}, {"rank": 8, "name": "Iceland", "score": 120.0},
+            {"rank": 9, "name": "New Zealand", "score": 100.0}, {"rank": 10, "name": "Costa Rica", "score": 90.0},
+            {"rank": 11, "name": "Singapore", "score": 80.0}, {"rank": 12, "name": "Taiwan", "score": 50.0},
+            {"rank": 13, "name": "Indonesia", "score": 40.0}, {"rank": 14, "name": "Laos", "score": 30.0},
+            {"rank": 15, "name": "Egypt", "score": 20.0},
+        ],
+    },
+    "ja": {
+        "meta": {"generated_at": "2026-12-27T01:00:01.000Z", "api_version": "v2", "week_start": "2026-11-29"},
+        "week_start": "2026-11-29", "total": 29,
+        "rankings": [
+            {"rank": 1, "name": "台湾", "score": 200.0}, {"rank": 2, "name": "韓国", "score": 180.0},
+            {"rank": 3, "name": "タイ", "score": 140.0}, {"rank": 4, "name": "ベトナム", "score": 120.0},
+            {"rank": 5, "name": "シンガポール", "score": 70.0}, {"rank": 6, "name": "マレーシア", "score": 40.0},
+            {"rank": 7, "name": "イタリア", "score": 35.0}, {"rank": 8, "name": "フランス", "score": 25.0},
+            {"rank": 9, "name": "オーストラリア", "score": 20.0}, {"rank": 10, "name": "スペイン", "score": 15.0},
+            {"rank": 11, "name": "フィリピン", "score": 12.0}, {"rank": 12, "name": "インドネシア", "score": 10.0},
+        ],
+    },
+}
+
+# v4: 정적 OG 이미지 파일 이름(20페이지 각각 고유)
+OG_PAGE_MAP = {"index.html": "index.png"}
+for _f in (ROOT / "countries").glob("*.html"):
+    OG_PAGE_MAP[f"countries/{_f.name}"] = f"countries-{_f.stem}.png"
+_PURPOSE_SLUG2ID = {"first-trip": "first", "winter-warm": "winter", "budget": "budget", "best-travel": "best",
+                     "honeymoon": "honeymoon", "parents": "parents", "history-culture": "history"}
+for _slug, _pid in _PURPOSE_SLUG2ID.items():
+    OG_PAGE_MAP[f"purposes/{_slug}.html"] = f"purposes-{_pid}.png"
+
+
+# v4: 기대값 계산 (모의 배열 + build_site 규정 엔진으로 독립 계산)
+EN_KO = {"Japan": "일본", "Italy": "이탈리아", "Thailand": "태국", "Spain": "스페인", "Vietnam": "베트남",
+         "Singapore": "싱가포르", "Laos": "라오스", "Indonesia": "인도네시아", "Egypt": "이집트", "Taiwan": "대만"}
+JA_KO = {"台湾": "대만", "タイ": "태국", "ベトナム": "베트남", "シンガポール": "싱가포르", "イタリア": "이탈리아",
+         "スペイン": "스페인", "フィリピン": "필리핀", "インドネシア": "인도네시아"}
+
+
+def rule_months(name):
+    c = BS.COUNTRIES[name]
+    return 0 if c["ruleType"] == "no_fixed" else c["months"]
+
+
+def mock_known():
+    rows = [{"name": n, "rank": i + 1, "score": float(s), "months": rule_months(n)} for i, (n, s, _p) in enumerate(MOCK_TOP)]
+    rows += [{"name": n, "rank": r, "score": float(s), "months": rule_months(n)} for n, (r, s) in MOCK_EXTRA.items()]
+    rows.sort(key=lambda x: x["rank"])
+    return rows
+
+
+def expected_blind():
+    known = mock_known()
+    out = {}
+    for tid, rows in (("top10", [x for x in known if x["rank"] <= 10][:10]), ("top50", [x for x in known if x["rank"] <= 50])):
+        total = sum(x["score"] for x in rows)
+        six = [x for x in rows if x["months"] >= 6]
+        low = [x for x in rows if x["months"] <= 3]
+        s6 = sum(x["score"] for x in six)
+        s03 = sum(x["score"] for x in low)
+        out[tid] = {"rows": len(rows), "total": total, "sixCount": len(six), "sixScore": s6, "lowCount": len(low), "lowScore": s03,
+                    "p6": s6 / total * 100, "p03": s03 / total * 100, "index": s6 / total * 100 - s03 / total * 100,
+                    "ratio": (s6 / s03) if s03 else None}
+    return out
+
+
+def expected_pairs(limit=3):
+    known = [x for x in mock_known() if x["rank"] <= 50]
+    pairs = []
+    for s in known:
+        if s["months"] < 3:
+            continue
+        cands = [a for a in known if a["name"] != s["name"] and a["months"] <= s["months"] - 3]
+        if not cands:
+            continue
+        best = min(cands, key=lambda a: (abs(s["score"] - a["score"]), a["rank"]))
+        pairs.append({"strict": s["name"], "alt": best["name"], "abs": abs(s["score"] - best["score"]),
+                      "drop": s["months"] - best["months"], "diff": s["score"] - best["score"], "strict_rank": s["rank"]})
+    pairs.sort(key=lambda p: (round(p["abs"], 9), p["strict_rank"]))
+    return pairs[:limit]
+
+
+def expected_cliff(exp, today_iso):
+    top = [x for x in mock_known() if x["rank"] <= 10][:10]
+    total = sum(x["score"] for x in top)
+    ref = BS.add_days(today_iso, 30)
+    groups = {}
+    for x in top:
+        ev = BS.evaluate_rule(x["name"], ref, 3, exp, False)
+        g = groups.setdefault(ev["lastEntry"], {"months": 0, "items": [], "score": 0.0})
+        g["items"].append(x["name"])
+        g["score"] += x["score"]
+        g["months"] = max(g["months"], x["months"])
+    running = total
+    cliffs = []
+    for d in sorted(groups):
+        g = groups[d]
+        running -= g["score"]
+        cliffs.append({"date": d, "months": g["months"], "dday": BS.diff_days(d, today_iso), "drop": g["score"] / total * 100,
+                       "after": running / total * 100, "items": g["items"]})
+    start = sum(x["score"] for x in top if BS.evaluate_rule(x["name"], today_iso, 3, exp, False)["verdict"] != "fail") / total * 100
+    return {"cliffs": cliffs, "start": start, "total": total}
+
+
+def expected_i18n(exp, today_iso):
+    ref = BS.add_days(today_iso, 30)
+
+    def col(rows):
+        out, known, alive = [], 0, 0
+        for r in rows:
+            ko = r["ko"]
+            months = rule_months(ko) if ko else None
+            verdict = None
+            if months is not None:
+                verdict = BS.evaluate_rule(ko, ref, 3, exp, False)["verdict"]
+                known += 1
+                if verdict != "fail":
+                    alive += 1
+            out.append({"rank": r["rank"], "name": r["name"], "ko": ko, "score": r["score"], "months": months, "verdict": verdict})
+        return {"rows": out, "known": known, "alive": alive, "survival": alive / known * 100 if known else 0}
+
+    ko_rows = [{"rank": i + 1, "name": n, "ko": n, "score": float(s)} for i, (n, s, _p) in enumerate(MOCK_TOP)]
+    cols = {"ko": col(ko_rows)}
+    cols["en"] = col([{"rank": r["rank"], "name": r["name"], "ko": EN_KO.get(r["name"]), "score": float(r["score"])} for r in MOCK_I18N["en"]["rankings"][:10]])
+    cols["ja"] = col([{"rank": r["rank"], "name": r["name"], "ko": JA_KO.get(r["name"]), "score": float(r["score"])} for r in MOCK_I18N["ja"]["rankings"][:10]])
+    ko_rank = {n: i + 1 for i, (n, _s, _p) in enumerate(MOCK_TOP)}
+    ko_rank.update({n: r for n, (r, _s) in MOCK_EXTRA.items()})
+    en_rank = {EN_KO[r["name"]]: r["rank"] for r in MOCK_I18N["en"]["rankings"] if r["name"] in EN_KO}
+    ja_rank = {JA_KO[r["name"]]: r["rank"] for r in MOCK_I18N["ja"]["rankings"] if r["name"] in JA_KO}
+    gaps = []
+    for n in BS.COUNTRIES:
+        vals = [v for v in (ko_rank.get(n), en_rank.get(n), ja_rank.get(n)) if v is not None]
+        if len(vals) < 2:
+            continue
+        gaps.append({"name": n, "ko": ko_rank.get(n), "en": en_rank.get(n), "ja": ja_rank.get(n), "gap": max(vals) - min(vals)})
+    gaps.sort(key=lambda g: (-g["gap"], g["ko"] or 999))
+    return {"cols": cols, "gap": gaps[0], "gaps": gaps}
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -255,14 +405,33 @@ def click_run(page):
 
 
 def api_route_handler(payload=None, state=None):
-    """state = {"mode": "ok"|"error", "hits": int} — 테스트 중 모드를 바꿔 [다시 시도] 복구를 검증."""
+    """state = {"mode": "ok"|"error"|"empty"|"empty_fields", "hits": int} — 테스트 중 모드를 바꿔 [다시 시도] 복구를 검증.
+    v4: language=en|ja 요청에는 MOCK_I18N 응답을 따로 돌려준다."""
     def handler(route):
         mode = state["mode"] if state else "ok"
+        lang = (parse_qs(urlparse(route.request.url).query).get("language") or ["ko"])[0]
         if state is not None:
-            state["hits"] = state.get("hits", 0) + 1
+            if lang == "ko":
+                state["hits"] = state.get("hits", 0) + 1
+            else:
+                state["i18n_hits"] = state.get("i18n_hits", 0) + 1
         if mode == "ok":
-            route.fulfill(status=200, content_type="application/json; charset=utf-8",
-                          body=json.dumps(payload or LIVE_PAYLOAD, ensure_ascii=False))
+            if lang == "en":
+                body = MOCK_I18N["en"]
+            elif lang == "ja":
+                body = MOCK_I18N["ja"]
+            else:
+                body = payload or LIVE_PAYLOAD
+            route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(body, ensure_ascii=False))
+        elif mode == "empty":
+            empty = {"meta": {"generated_at": MOCK_GENERATED_AT, "api_version": "v2", "week_start": MOCK_WEEK_START},
+                     "week_start": MOCK_WEEK_START, "total": 0, "rankings": []}
+            route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(empty, ensure_ascii=False))
+        elif mode == "empty_fields":
+            ef = {"meta": {"generated_at": MOCK_GENERATED_AT, "api_version": "v2", "week_start": MOCK_WEEK_START},
+                  "week_start": MOCK_WEEK_START, "total": 3,
+                  "rankings": [{"name": "일본"}, {"name": "베트남", "rank": None, "score": None}, {"score": 12.0}]}
+            route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(ef, ensure_ascii=False))
         else:
             route.fulfill(status=500, content_type="application/json; charset=utf-8",
                           body=json.dumps({"error": "Upstream request failed", "code": "UPSTREAM_ERROR"}))
@@ -281,7 +450,7 @@ def main():
     buckets = {k: {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []}
                for k in ("desktop", "mobile", "subpages")}
     summary = {"samples": {}, "edges": {}, "pages": {}, "screenshots": [], "notes": {},
-               "live_mock": {"week": "2026-53", "expected_share": SIX_SHARE, "avg_six": AVG_SIX, "avg_low": AVG_LOW}}
+               "live_mock": {"week": "2026-53", "expected_share": SIX_SHARE, "avg_six": AVG_SIX, "avg_low": AVG_LOW}, "v4": {}}
 
     srv, port = start_server(ROOT)
     base = f"http://127.0.0.1:{port}"
@@ -314,6 +483,11 @@ def main():
             ck.eq(live_state["hits"], 1, "페이지 열 때 실시간 API 1회 호출")
             ck.ok(any("/api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50" in u for u in live_reqs),
                   "브라우저가 요청한 URL = /api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50")
+            # v4: 다국어 지수(en·ja) 요청·응답 (ko 응답 직후 각각 1회)
+            page.wait_for_function("() => { const x = window.__PASSPORT_CHECK__.i18n(); return x.en && x.en.state === 'live' && x.ja && x.ja.state === 'live'; }", timeout=6000)
+            ck.eq(live_state.get("i18n_hits"), 2, "v4: 페이지 열 때 en·ja 지수 각 1회 호출(i18n_hits=2)")
+            ck.ok(any("rankings?language=en&limit=50" in u for u in live_reqs), "v4: 영어(북미) 지수 실시간 요청 URL")
+            ck.ok(any("rankings?language=ja&limit=50" in u for u in live_reqs), "v4: 일본어 지수 실시간 요청 URL")
 
             # ---- v3: data.js 검증 URL 집합 (모든 GenRank 링크 감사의 기준) ----
             DATA = page.evaluate("() => window.__PASSPORT_CHECK__.DATA")
@@ -344,6 +518,11 @@ def main():
             ck.eq(page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth"), 0, "1280 첫 화면 가로 넘침 0")
             page.screenshot(path=str(ev / "genrank-v3-desktop-fold.png"))
             ck.ok((ev / "genrank-v3-desktop-fold.png").stat().st_size > 10000, "증거 캡처: genrank-v3-desktop-fold.png")
+            # v4 증거: 1280×720 첫 화면
+            shot = ev / "genrank-v4-desktop-fold.png"
+            page.screenshot(path=str(shot))
+            ck.ok(shot.stat().st_size > 10000, "증거 캡처: genrank-v4-desktop-fold.png")
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             summary["v3"]["desktop_fold"] = {k: (round(v["top"], 1), round(v["bottom"], 1)) if v else None for k, v in fb.items() if isinstance(v, dict)}
             page.set_viewport_size({"width": 1280, "height": 900})
             page.wait_for_timeout(250)
@@ -497,6 +676,109 @@ def main():
             page.locator("#lossExp").fill(four_exp)
             page.wait_for_timeout(200)
 
+            # =====================================================================
+            # v4: GenRank × 여권 규정 교차 발견 (#crossInsights · #cliffTimeline)
+            # =====================================================================
+            cliff_exp = (date.fromisoformat(today_iso) + timedelta(days=200)).isoformat()
+            page.locator("#lossExp").fill(cliff_exp)
+            page.wait_for_timeout(350)
+            ck.eq(page.locator("#crossInsights .ci-card").count(), 4, "v4: 교차 발견 카드 4장(착시율·대안 쌍·절벽 타임라인·다국어 온도차)")
+            for cid in ("blindSpot", "altPairs", "cliffCard", "cliffTimeline", "i18nCard"):
+                ck.eq(page.locator("#" + cid).count(), 1, f"v4: #{cid} 존재")
+            eb = expected_blind()
+            btxt = page.locator("#blindSpot .ci-title").inner_text()
+            ck.contains(btxt, f"상위 {eb['top10']['rows']}곳 중 6개월 규정 {eb['top10']['sixCount']}곳이 AI 점수의 {eb['top10']['p6']:.1f}%", "v4 ①: 착시율 제목 — 상위 10 6개월 규정 점수 비중")
+            ck.contains(btxt, f"0~3개월 규정 {eb['top10']['lowCount']}곳은 {eb['top10']['p03']:.1f}%뿐입니다 — 착시율 +{eb['top10']['index']:.1f}%p · {eb['top10']['ratio']:.2f}배", "v4 ①: 착시율 제목 — 0~3개월 비중·차이·배율")
+            t10 = page.locator('#blindSpot .bs-row[data-tier="top10"]').inner_text()
+            ck.contains(t10, f"상위 10곳 · 규정 대조 {eb['top10']['rows']}곳", "v4 ①: 상위 10곳 기준 캡션")
+            ck.contains(t10, f"총점 {eb['top10']['total']:,.1f}점 · 착시율 +{eb['top10']['index']:.1f}%p", "v4 ①: 상위 10곳 총점·착시율")
+            ck.contains(t10, f"6개월 규정 {eb['top10']['sixCount']}곳", "v4 ①: 상위 10곳 6개월 규정 나라 수")
+            ck.contains(t10, f"{eb['top10']['p6']:.1f}% · {eb['top10']['sixScore']:,.1f}점", "v4 ①: 상위 10곳 6개월 점수 비중·합계")
+            ck.contains(t10, f"{eb['top10']['p03']:.1f}% · {eb['top10']['lowScore']:,.1f}점", "v4 ①: 상위 10곳 0~3개월 점수 비중·합계")
+            t50 = page.locator('#blindSpot .bs-row[data-tier="top50"]').inner_text()
+            ck.contains(t50, f"상위 50곳 안 규정 대조 {eb['top50']['rows']}개국", "v4 ①: 상위 50곳(규정 대조 12개국) 캡션")
+            ck.contains(t50, f"{eb['top50']['p6']:.1f}% · {eb['top50']['sixScore']:,.1f}점", "v4 ①: 상위 50곳 6개월 점수 비중(API 재계산)")
+            ck.contains(t50, f"착시율 +{eb['top50']['index']:.1f}%p", "v4 ①: 상위 50곳 착시율")
+            bs_w = page.evaluate("() => [...document.querySelectorAll('#blindSpot .bs-bar span')].map(s => Math.round(parseFloat(s.style.width)))")
+            ck.eq(bs_w, [round(eb["top10"]["p6"]), round(eb["top10"]["p03"]), round(eb["top50"]["p6"]), round(eb["top50"]["p03"])], "v4 ①: 막대 폭 = 점수 비중(%)")
+
+            ep = expected_pairs()
+            pitems = page.evaluate("() => [...document.querySelectorAll('#altPairs .ap-item')].map(li => ({strict: li.dataset.strict, alt: li.dataset.alt, text: li.innerText}))")
+            ck.eq([(p["strict"], p["alt"]) for p in pitems], [(p["strict"], p["alt"]) for p in ep], "v4 ②: 대안 쌍 TOP 3 = 점수 차이가 가장 작은 문턱 낮은 쌍")
+            for p, dom in zip(ep, pitems):
+                ck.contains(dom["text"], f"문턱 −{p['drop']}개월", f"v4 ②: {p['strict']}→{p['alt']} 문턱 하락 표기")
+                ck.contains(dom["text"], f"점수 차 {p['abs']:.1f}점", f"v4 ②: {p['strict']}→{p['alt']} 점수 차 표기")
+                sign = "+" if p["diff"] < 0 else ("−" if p["diff"] > 0 else "")
+                if p["diff"] != 0:
+                    ck.contains(dom["text"], f"{sign}{abs(p['diff']):.1f}점", f"v4 ②: {p['strict']}→{p['alt']} 점수 방향")
+
+            ec = expected_cliff(cliff_exp, today_iso)
+            ck.contains(page.locator("#cliffCard .ci-title").inner_text(), f"여권 {cliff_exp} 만료 기준", "v4 ③: 절벽 타임라인 — 내 여권 만료일 기준")
+            ck.contains(page.locator("#cliffCard .ci-title").inner_text(), f"{ec['start']:.1f}%", "v4 ③: 오늘 출국 기준 갈 수 있는 점수 비중")
+            clitems = page.evaluate("() => [...document.querySelectorAll('#cliffTimeline .cl-item')].map(li => ({cliff: li.dataset.cliff, date: li.dataset.date, text: li.innerText}))")
+            ck.eq([(c["date"], c["cliff"]) for c in clitems], [(c["date"], str(c["months"])) for c in ec["cliffs"]], "v4 ③: 절벽 날짜·개월(6→3→1→0) = 만료일 기준 마지막 입국일")
+            for c, dom in zip(ec["cliffs"], clitems):
+                ck.contains(dom["text"], f"D-{c['dday']}", f"v4 ③: {c['date']} 절벽 D-day")
+                ck.contains(dom["text"], f"AI 점수 −{c['drop']:.1f}%", f"v4 ③: {c['date']} 사라지는 AI 점수 비중")
+                ck.contains(dom["text"], f"남는 비중 {c['after']:.1f}%", f"v4 ③: {c['date']} 절벽 이후 남는 비중")
+            ck.contains(page.locator('#cliffTimeline .cl-item[data-cliff="6"]').inner_text(), "6개월 절벽", "v4 ③: 6개월 절벽 라벨")
+            ck.contains(page.locator('#cliffTimeline .cl-item[data-cliff="0"]').inner_text(), "0개월(일본) 절벽", "v4 ③: 0개월(일본) 절벽 라벨 — 일본 외 전면 불가")
+            cpath = page.locator("#cliffTimeline svg path.cliff-step").get_attribute("d") or ""
+            ck.eq(cpath.count("L"), 2 * len(ec["cliffs"]) + 1, "v4 ③: SVG 단계형(스텝) 경로 — 절벽마다 수평→수직 하강")
+            csvg_txt = page.locator("#cliffTimeline svg").text_content() or ""
+            for c in ec["cliffs"]:
+                ck.contains(csvg_txt, f"−{c['drop']:.1f}%", f"v4 ③: SVG 절벽 라벨 −{c['drop']:.1f}%")
+            ei = expected_i18n(cliff_exp, today_iso)
+            ck.eq(page.locator("#i18nCard .i18n-col").count(), 3, "v4 ④: 한국어·영어·일본어 지수 3열")
+            ck.eq(page.locator("#i18nCard .i18n-col").evaluate_all("els => els.map(e => e.dataset.lang)"), ["ko", "en", "ja"], "v4 ④: 열 순서 ko·en·ja")
+            ck.eq(page.locator("#i18nCard .i18n-col").evaluate_all("els => els.map(e => e.dataset.state)"), ["live", "live", "live"], "v4 ④: 세 지수 모두 실시간 API 응답으로 계산")
+            i18_title = page.locator("#i18nCard .ci-title").text_content() or ""
+            g = ei["gap"]
+            ck.contains(i18_title, f"최대 온도차는 {g['name']}", "v4 ④: 최대 온도차 나라(모의 응답 기준 재계산)")
+            ck.contains(i18_title, f"한국어 {g['ko']}위", "v4 ④: 최대 온도차 — 한국어 순위")
+            ck.contains(i18_title, f"영어(북미) {g['en']}위", "v4 ④: 최대 온도차 — 영어(북미) 순위")
+            ck.contains(i18_title, f"일본어 {g['ja']}위" if g["ja"] else "일본어 미수록", "v4 ④: 최대 온도차 — 일본어 순위")
+            ck.contains(i18_title, f"({g['gap']}계단)", "v4 ④: 최대 온도차 계단 수")
+            icols = page.locator("#i18nCard .i18n-col").evaluate_all("els => els.map(e => e.innerText)")
+            ck.eq(page.locator('#i18nCard .i18n-col[data-lang="ko"] .i18n-list li').count(), 10, "v4 ④: 한국어 TOP 10 행")
+            ck.contains(icols[0], "베트남", "v4 ④: 한국어 1위 베트남(API 모의)")
+            ck.contains(icols[1], "Japan", "v4 ④: 영어(북미) 1위 Japan")
+            ck.contains(icols[1], "일본", "v4 ④: 영어 원어 이름 옆 한국어 이름 매핑")
+            ck.contains(icols[1], "Portugal", "v4 ④: 영어 규정 미수록 나라")
+            ck.contains(icols[1], "규정 미수록", "v4 ④: 규정 미수록 표시")
+            ck.contains(icols[2], "台湾", "v4 ④: 일본어 1위 台湾")
+            ck.contains(icols[2], "대만", "v4 ④: 일본어 원어 이름 한국어 매핑")
+            for lang in ("ko", "en", "ja"):
+                ex = ei["cols"][lang]
+                ck.contains(icols[["ko", "en", "ja"].index(lang)], f"내 여권 생존율 {ex['survival']:.1f}%", f"v4 ④: {lang} 지수 TOP 10 내 여권 생존율")
+                ck.contains(icols[["ko", "en", "ja"].index(lang)], f"규정 대조 {ex['known']}곳 중 가능 {ex['alive']}곳", f"v4 ④: {lang} 지수 생존율 근거(대조·가능 수)")
+            cr = page.evaluate("(e) => { const c = window.__PASSPORT_CHECK__.cross(e); return {p6: c.blind[0].p6, pairs: c.pairs.map(p => [p.strict.name, p.alt.name]), cliffDates: c.cliff.cliffs.map(x => x.date), surv: [c.i18n.cols.ko.survival, c.i18n.cols.en.survival, c.i18n.cols.ja.survival], gap: c.i18n.gap.name}; }", cliff_exp)
+            ck.ok(abs(cr["p6"] - eb["top10"]["p6"]) < 0.01, "v4: __PASSPORT_CHECK__.cross() 착시율 = 독립 계산값")
+            ck.eq(cr["pairs"], [[p["strict"], p["alt"]] for p in ep], "v4: cross() 대안 쌍 = 독립 계산값")
+            ck.eq(cr["cliffDates"], [c["date"] for c in ec["cliffs"]], "v4: cross() 절벽 날짜 = 독립 계산값")
+            ck.ok(all(abs(a - b) < 0.01 for a, b in zip(cr["surv"], [ei["cols"]["ko"]["survival"], ei["cols"]["en"]["survival"], ei["cols"]["ja"]["survival"]])), "v4: cross() 언어별 생존율 = 독립 계산값")
+            ck.eq(cr["gap"], g["name"], "v4: cross() 최대 온도차 나라 = 독립 계산값")
+            cross_links = page.evaluate("() => [...document.querySelectorAll('#crossInsights a')].map(a => a.getAttribute('href'))")
+            ck.ok(cross_links and set(cross_links) <= allowed_gr and all(cross_links), f"v4: 교차 발견 카드 링크 전부 검증 GenRank URL ({len(cross_links)}개)")
+            cst = page.locator("#crossStatus").inner_text()
+            ck.contains(cst, "실시간 API 응답", "v4: 교차 발견 상태 — 실시간 API 응답")
+            ck.contains(cst, "2026-53주", "v4: 교차 발견 상태 — 실시간 측정 주")
+            ck.contains(cst, "실시간 응답 기준", "v4: 교차 발견 상태 — en·ja 실시간 응답 기준")
+            summary["v4"]["cross"] = {"blind_top10_p6": round(eb["top10"]["p6"], 1), "blind_top10_p03": round(eb["top10"]["p03"], 1), "blind_index": round(eb["top10"]["index"], 1),
+                                      "pairs": [[p["strict"], p["alt"], round(p["abs"], 1), p["drop"]] for p in ep],
+                                      "cliff_exp": cliff_exp, "cliffs": [{"date": c["date"], "months": c["months"], "dday": c["dday"], "drop": round(c["drop"], 1), "after": round(c["after"], 1)} for c in ec["cliffs"]],
+                                      "i18n": {"gap": g, "survival": {k: round(v["survival"], 1) for k, v in ei["cols"].items()}}}
+            page.evaluate("() => { const t = document.querySelector('.topbar'); if (t) t.style.position = 'static'; }")
+            page.locator("#cross").scroll_into_view_if_needed()
+            page.wait_for_timeout(250)
+            shot = ev / "genrank-v4-desktop-insights.png"
+            page.locator("#cross").screenshot(path=str(shot))
+            page.evaluate("() => { const t = document.querySelector('.topbar'); if (t) t.style.position = ''; }")
+            ck.ok(shot.stat().st_size > 30000, "증거 캡처: genrank-v4-desktop-insights.png")
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            page.locator("#lossExp").fill(four_exp)
+            page.wait_for_timeout(200)
+
             # ---- 스크린샷: 홈 / 역설 리포트 ----
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(250)
@@ -647,6 +929,54 @@ def main():
             gov_href = page.locator('.country-card[data-country="대만"] .next-actions a[href*="gov.kr"]').get_attribute("href")
             ck.contains(gov_href, "gov.kr", "불가 카드 정부24 href")
 
+            # ---- v4: 여권 생존 탑승권 / 탈락 영수증 (#receiptCard + Canvas PNG) ----
+            ck.ok(page.locator("#receiptCard").is_visible(), "v4: 결과 아래 #receiptCard 노출")
+            rt = page.locator("#receiptTitle").inner_text()
+            ck.contains(rt, "출입국 판정 PASS", "v4: 탑승권 제목 PASS 도장(AI 1순위 일본 가능)")
+            ck.contains(rt, "AI가 꼽은 TOP 3 중 내 여권 생존율 33.3%", "v4: 탑승권 제목 생존율 33.3%")
+            rsum = page.locator("#receiptSummary").inner_text()
+            ck.contains(rsum, "PASS · AI 1순위 일본 가능", "v4: 탑승권 요약 판정 도장")
+            ck.contains(rsum, "33.3% — AI가 꼽은 TOP 3 중 1곳 가능 (1곳 가능 · 0곳 주의 · 2곳 불가)", "v4: 탑승권 요약 생존율 계산")
+            ck.contains(rsum, "대만 · 192.8점 · 23일 부족 (입국일 기준 6개월)", "v4: 탑승권 요약 탈락한 최고 AI 추천 나라·부족 일수")
+            alt_jp = BS.evaluate_rule("일본", "2027-03-12", 3, "2027-08-20", False)
+            ck.contains(rsum, f"일본 · 512.3점 · 체류 기간 내 유효 · +{alt_jp['margin']}일 여유", "v4: 탑승권 요약 최소 손실 대안 1곳")
+            ck.contains(rsum, "대만(192.8점) 대비 +319.5점", "v4: 대안 점수 차 표기(512.3−192.8)")
+            ck.contains(rsum, "기준일 " + today_iso, "v4: 탑승권 기준일")
+            ck.contains(rsum, "출처: GenRank.com", "v4: 탑승권 출처")
+            ck.contains(rsum, "질문 결과 2026-52주", "v4: 탑승권 질문 스냅샷 주차")
+            ck.contains(rsum, "국가 순위 2026-53주", "v4: 탑승권 국가 순위 실시간 주차")
+            cv = page.evaluate("""() => { const c = document.querySelector('#receiptCanvas'); if (!c) return null; const g = c.getContext('2d'); const px = (x,y)=>Array.from(g.getImageData(x,y,1,1).data).slice(0,3); return {w:c.width,h:c.height,bg:px(12,12),band:px(200,80),url:c.toDataURL('image/png').length}; }""")
+            ck.eq(cv["w"], 1080, "v4: Canvas 폭 1080")
+            ck.eq(cv["h"], 1350, "v4: Canvas 높이 1350")
+            ck.eq(cv["band"], [20, 33, 45], f"v4: Canvas 상단 잉크 밴드가 실제로 그려짐 (band={cv['band']})")
+            ck.eq(cv["bg"], [244, 239, 228], f"v4: Canvas 종이 배경 (bg={cv['bg']})")
+            ck.ok(cv["url"] > 60000, f"v4: Canvas PNG 데이터 크기({cv['url']})")
+            with page.expect_download(timeout=8000) as dl_info:
+                page.locator("#receiptPngBtn").click()
+            rdl = dl_info.value
+            ck.eq(rdl.suggested_filename, "여권검산_탑승권_2027-03-12.png", "v4: 탑승권 PNG 파일명")
+            exported = ev / "genrank-v4-receipt-exported.png"
+            shutil.copy(Path(rdl.path()), exported)
+            ck.ok(exported.stat().st_size > 30000, f"v4: 내려받은 PNG 크기({exported.stat().st_size})")
+            with Image.open(exported) as im:
+                ck.eq(im.size, (1080, 1350), "v4: 내려받은 PNG 크기 1080×1350")
+                ck.eq(im.format, "PNG", "v4: 내려받은 파일이 PNG")
+                ck.ok(len(im.convert("RGB").getcolors(maxcolors=4_000_000) or []) > 30, "v4: 내려받은 PNG에 여러 색의 실제 그림")
+            page.wait_for_function("() => document.querySelector('#receiptStatus').textContent.includes('내려받았')", timeout=4000)
+            ck.contains(page.locator("#receiptStatus").inner_text(), "여권 생존 탑승권 PNG(1080×1350)를 내려받았어요", "v4: PNG 저장 상태 문구")
+            page.locator("#receiptShareBtn").click()
+            page.wait_for_function("() => document.querySelector('#receiptStatus').textContent.includes('공유 링크')", timeout=4000)
+            ck.contains(page.locator("#receiptStatus").inner_text(), "공유 링크를 복사했어요", "v4: 탑승권 공유 링크 복사 상태 문구")
+            rclip = page.evaluate("navigator.clipboard.readText()")
+            ck.contains(rclip, "dep=2027-03-12", "v4: 탑승권 공유 링크 클립보드 = 현재 검산 URL")
+            ck.contains(rclip, "#checker", "v4: 탑승권 공유 링크에 #checker 앵커")
+            summary["v4"]["receipt"] = {"stamp": "PASS", "survival": 33.3, "topFail": "대만", "alt": "일본"}
+            page.evaluate("() => { const el = document.querySelector('#receiptCard'); el.scrollIntoView({block:'center'}); }")
+            page.wait_for_timeout(300)
+            shot = ev / "genrank-v4-desktop-receipt.png"
+            page.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+
             # ---- v3: 질문 모드 결과 카드 인라인 GenRank 링크(카테고리·이 나라·이 질문) ----
             ck.eq(s["cards"][0]["nearLinks"], [cat_url, ent_url["일본"], q_urls["first"]], "질문 카드(일본): 점수 옆 GenRank 카테고리·이 나라·이 질문 페이지 3링크")
             ck.ok(all(c["nearLinks"] == [cat_url, ent_url[c["name"]], q_urls["first"]] for c in s["cards"]), "질문 카드 3장 모두 3종 GenRank 링크")
@@ -692,6 +1022,17 @@ def main():
             ck.eq([c["verdict"] for c in s["cards"]], ["fail", "fail", "fail"], "겨울 샘플 전부 불가")
             ck.ok(all(c["jump"] == "japan" for c in s["cards"]), "모든 불가 카드의 대안 = 일본")
             ck.ok(all("내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지" in c["text"] for c in s["cards"]), "모든 불가 카드에 대안 버튼")
+            # v4: 겨울 샘플 — AI 1순위 태국 불가 → DENIED 도장 / 생존율 0%
+            wt = page.locator("#receiptTitle").inner_text()
+            ck.contains(wt, "출입국 판정 DENIED", "v4: 겨울 샘플 — AI 1순위 불가 → DENIED 도장")
+            ck.contains(wt, "TOP 3 중 내 여권 생존율 0.0%", "v4: 겨울 샘플 생존율 0.0%")
+            wsum = page.locator("#receiptSummary").inner_text()
+            ck.contains(wsum, "DENIED · AI 1순위 태국 불가", "v4: 겨울 샘플 요약 DENIED")
+            wvn = BS.evaluate_rule("베트남", "2027-01-15", 4, "2027-07-10", False)
+            wjp = BS.evaluate_rule("일본", "2027-01-15", 4, "2027-07-10", False)
+            ck.contains(wsum, f"베트남 · 555.1점 · {abs(wvn['margin'])}일 부족", "v4: 겨울 샘플 탈락 최고 AI 추천 = 점수 최고 베트남(555.1)")
+            ck.contains(wsum, f"일본 · 512.3점 · 체류 기간 내 유효 · +{wjp['margin']}일 여유", "v4: 겨울 샘플 대안 = 일본(512.3)")
+            ck.contains(wsum, f"베트남(555.1점) 대비 −42.8점", "v4: 겨울 샘플 대안 점수 차(512.3−555.1)")
             page.locator('.country-card[data-country="태국"] .na-primary').click()
             wait_result(page)
             s = result_snapshot(page)
@@ -750,6 +1091,13 @@ def main():
             sav_loss = page.evaluate("() => window.__PASSPORT_CHECK__.loss('2027-08-20')")
             ck.eq(page.locator("#lossShare").inner_text(), f"{sav_loss['share']:.1f}%", "저장 여권 기준 탈락 % 재계산")
             ck.eq(sav_loss["share"], 0.0, "2027-08-20 만료는 상위 10곳 전부 가능(탈락 0%)")
+            # v4: 저장한 여권이 골든타임 절벽 타임라인 기준이 된다
+            ck.contains(page.locator("#cliffCard .ci-title").inner_text(), "여권 2027-08-20 만료 기준", "v4: 저장한 여권(2027-08-20)이 절벽 타임라인 기준이 됨")
+            sav_cliff = expected_cliff("2027-08-20", today_iso)
+            ck.eq(page.locator("#cliffTimeline .cl-item").evaluate_all("els => els.map(e => e.dataset.date)"), [c["date"] for c in sav_cliff["cliffs"]], "v4: 절벽 날짜가 저장한 여권 만료일 기준으로 재계산")
+            ck.eq(len(sav_cliff["cliffs"]), 4, "v4: 저장 여권(2027-08-20)도 6→3→1→0개월 절벽 4개")
+            ck.eq(page.locator("#cliffTimeline .cl-item").nth(0).get_attribute("data-date"), sav_cliff["cliffs"][0]["date"], "v4: 첫 절벽(6개월) 날짜 = 만료일−6개월")
+            ck.eq(page.locator("#i18nCard .i18n-col").evaluate_all("els => els.map(e => e.innerText).join('|')").count("내 여권 생존율"), 3, "v4: 저장 여권 기준으로도 언어별 생존율 3개 갱신")
 
             # D-day .ics 2종
             with page.expect_download(timeout=6000) as dl_info:
@@ -911,6 +1259,110 @@ def main():
             ectx.close()
 
             # =====================================================================
+            # (B2) v4: HTTP 200 이지만 빈 결과 → 빈 결과 전용 배너·[다시 시도]·스냅샷 임시 표시
+            # =====================================================================
+            zctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR")
+            z_state = {"mode": "empty", "hits": 0}
+            zctx.route("**/api/genrank/**", api_route_handler(state=z_state))
+            zp = zctx.new_page()
+            z_errs = []
+            zp.on("pageerror", lambda e: z_errs.append(str(e)))
+            zp.goto(url, wait_until="load")
+            wait_api(zp, "empty")
+            zbar = zp.locator("#apiStatus")
+            ck.eq(zbar.get_attribute("data-api-state"), "empty", "[빈 결과] API 상태 막대 data-api-state=empty")
+            ztxt = zbar.inner_text()
+            ck.contains(ztxt, "빈 결과 — API가 HTTP 200으로 응답했지만 순위 데이터가 비어 있습니다", "[빈 결과] 빈 결과 전용 안내 문구")
+            ck.contains(ztxt, "EMPTY_RANKINGS", "[빈 결과] 사유 코드 EMPTY_RANKINGS")
+            ck.contains(ztxt, "rankings가 빈 배열", "[빈 결과] 사유 설명")
+            ck.contains(ztxt, "마지막 저장 스냅샷", "[빈 결과] 저장 스냅샷 대체 표시")
+            ck.contains(ztxt, "임시 표시 중", "[빈 결과] 임시 표시 중 안내")
+            ck.eq(zp.locator("#apiRetryBtn").inner_text().strip(), "다시 시도", "[빈 결과] [다시 시도] 버튼")
+            ck.eq(zp.locator("#modeBadge").get_attribute("data-mode"), "empty", "[빈 결과] 상단 배지 data-mode=empty")
+            ck.contains(zp.locator("#modeBadge").inner_text(), "빈 결과 · 스냅샷", "[빈 결과] 상단 배지 문구")
+            ck.contains(zp.locator("#paradoxStatus").inner_text(), "빈 결과", "[빈 결과] 역설 리포트 상태에 빈 결과 안내")
+            ck.contains(zp.locator("#paradoxHero").inner_text(), "6곳(57.8%)", "[빈 결과] 역설 리포트는 스냅샷으로 계속 표시")
+            ck.contains(zp.locator("#crossStatus").inner_text(), "빈 결과 · 스냅샷 대체", "[빈 결과] 교차 발견 상태 — 빈 결과·스냅샷 대체")
+            fill_form(zp, purpose="all", dep="2027-01-10", nights=3, exp="2028-01-01")
+            click_run(zp)
+            wait_result(zp)
+            zs = result_snapshot(zp)
+            ck.eq([c["name"] for c in zs["cards"]], ["일본", "베트남", "태국", "대만", "이탈리아"], "[빈 결과] 스냅샷 순서로 결과 표시")
+            ck.contains(zs["cards"][0]["text"], "359.7", "[빈 결과] 스냅샷 점수 359.7")
+            ck.contains(zs["origin"], "실시간 API 빈 결과", "[빈 결과] 결과 출처 줄: 빈 결과")
+            ck.contains(zs["origin"], "마지막 저장 스냅샷", "[빈 결과] 결과 출처 줄: 저장 스냅샷")
+            ck.contains(zp.locator("#receiptSummary").inner_text(), "출처: GenRank.com", "[빈 결과] 탑승권 카드도 스냅샷 기준으로 표시")
+            zp.evaluate("() => { const el = document.querySelector('#apiStatus'); const y = el.getBoundingClientRect().top + window.scrollY - 92; window.scrollTo(0, y); }")
+            zp.wait_for_timeout(300)
+            shot = ev / "genrank-v4-api-empty.png"
+            zp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            summary["v4"]["api_empty"] = ztxt.replace("\n", " ")
+            # [다시 시도] → 200 복구
+            z_state["mode"] = "ok"
+            zhits = z_state["hits"]
+            zp.locator("#apiRetryBtn").click()
+            wait_api(zp, "live")
+            ck.eq(z_state["hits"], zhits + 1, "[빈 결과] [다시 시도]가 API를 다시 호출")
+            ck.eq(zp.locator("#apiStatus").get_attribute("data-api-state"), "live", "[빈 결과 복구] 상태 막대 live")
+            zs2 = result_snapshot(zp)
+            ck.eq([c["name"] for c in zs2["cards"]], ["베트남", "일본", "태국", "대만", "이탈리아"], "[빈 결과 복구] 표시 중이던 결과가 실시간 순서로 재렌더")
+            ck.contains(zs2["cards"][0]["text"], "555.1", "[빈 결과 복구] 결과 카드 실시간 점수 555.1")
+            # 필수 필드가 비어 있는 HTTP 200 (name/rank/score 누락) → 같은 빈 결과 상태
+            z_state["mode"] = "empty_fields"
+            zp.locator("#apiReloadBtn").click()
+            wait_api(zp, "empty")
+            zt2 = zp.locator("#apiStatus").inner_text()
+            ck.contains(zt2, "EMPTY_FIELDS", "[빈 필드] 필수 필드(name·rank·score) 누락 → EMPTY_FIELDS")
+            ck.contains(zt2, "필수 필드(name·rank·score)가 비어 있음", "[빈 필드] 빈 필드 사유 안내")
+            ck.contains(zt2, "다시 시도", "[빈 필드] [다시 시도] 버튼")
+            ck.eq(z_errs, [], "[빈 결과] 페이지 에러 0")
+            zctx.close()
+
+            # =====================================================================
+            # (B3) v4: 느린 응답(1.2초↑) → 로딩 중 '응답이 느립니다' 안내 → 응답 오면 live
+            # =====================================================================
+            lctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR")
+            held = []
+            lctx.route("**/api/genrank/**", lambda route: held.append(route))
+            lp = lctx.new_page()
+            l_errs = []
+            lp.on("pageerror", lambda e: l_errs.append(str(e)))
+            lp.goto(url, wait_until="load")
+            lp.wait_for_timeout(1450)
+            ck.eq(lp.evaluate("document.documentElement.getAttribute('data-api-state')"), "loading", "[느린 응답] 1.45초 시점에도 로딩 상태(요청 미완료)")
+            ck.eq(lp.locator("#apiStatus").get_attribute("data-slow"), "1", "[느린 응답] 상태 막대 data-slow=1")
+            slow_txt = lp.locator("#apiStatus").inner_text()
+            ck.contains(slow_txt, "응답이 느립니다", "[느린 응답] 느린 응답 안내 문구")
+            ck.contains(slow_txt, "실시간 API 불러오는 중…", "[느린 응답] 로딩 스피너 텍스트 유지")
+            ck.contains(slow_txt, "1.2초 넘게 기다리는 중", "[느린 응답] 지연 경과 안내")
+            ck.contains(slow_txt, "최대 8초 후 중단", "[느린 응답] 8초 타임아웃 안내")
+            ck.eq(lp.locator("#apiStatus .api-dot.is-loading").count(), 1, "[느린 응답] 로딩 점 표시")
+            lp.locator("#apiStatus").scroll_into_view_if_needed()
+            lp.wait_for_timeout(150)
+            shot = ev / "genrank-v4-api-slow.png"
+            lp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            summary["v4"]["api_slow"] = slow_txt.replace("\n", " ")
+            # 이제 ko 응답 도착 → live (느린 응답 표시도 함께)
+            ck.eq(len(held), 1, "[느린 응답] 보류 중인 ko 요청 1건")
+            held[0].fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(LIVE_PAYLOAD, ensure_ascii=False))
+            wait_api(lp, "live")
+            live_txt = lp.locator("#apiStatus").inner_text()
+            ck.contains(live_txt, "실시간 API 응답", "[느린 응답] 응답 도착 후 실시간 API 응답")
+            ck.contains(live_txt, "늦은 응답", "[느린 응답] 늦게 온 응답의 소요 시간 표기")
+            ck.contains(live_txt, "초 소요", "[느린 응답] 소요 시간(초)")
+            ck.eq(lp.locator("#apiStatus").get_attribute("data-slow"), "0", "[느린 응답] 응답 후 data-slow=0")
+            lp.wait_for_timeout(300)
+            for r in held[1:]:
+                lg = (parse_qs(urlparse(r.request.url).query).get("language") or ["ko"])[0]
+                body = MOCK_I18N["en"] if lg == "en" else (MOCK_I18N["ja"] if lg == "ja" else LIVE_PAYLOAD)
+                r.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(body, ensure_ascii=False))
+            lp.wait_for_timeout(300)
+            ck.eq(l_errs, [], "[느린 응답] 페이지 에러 0")
+            lctx.close()
+
+            # =====================================================================
             # (C) MOBILE 390×844 (실시간 API 200)
             # =====================================================================
             mctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
@@ -941,6 +1393,11 @@ def main():
             ck.eq(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth"), 0, "390 첫 화면 가로 넘침 0")
             shot = ev / "genrank-v3-mobile-fold.png"
             mp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            # v4 증거: 390×844 모바일 첫 화면
+            shot = ev / "genrank-v4-mobile-fold.png"
+            mp.screenshot(path=str(shot))
+            ck.ok(shot.stat().st_size > 10000, "증거 캡처: genrank-v4-mobile-fold.png")
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
             summary["v3"]["mobile_fold"] = {k: (round(v["top"], 1), round(v["bottom"], 1)) if v else None for k, v in mf.items() if isinstance(v, dict)}
 
@@ -1002,6 +1459,20 @@ def main():
             shot = ev / "genrank-v3-mobile-insights.png"
             mp.screenshot(path=str(shot))
             summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
+            # v4: 모바일에서 교차 발견 4카드(착시율·대안 쌍·절벽 타임라인·다국어) 넘침 0
+            mp.locator("#cross").scroll_into_view_if_needed()
+            mp.wait_for_timeout(300)
+            ck.ok(mp.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0, "v4 모바일 390: 교차 발견 섹션 가로 넘침 0")
+            ck.eq(mp.locator("#crossInsights .ci-card").count(), 4, "v4 모바일 390: 교차 발견 카드 4장 렌더")
+            ck.eq(mp.locator("#cliffTimeline svg").count(), 1, "v4 모바일 390: 절벽 타임라인 SVG 렌더")
+            ck.ok(mp.locator("#cliffTimeline svg").bounding_box()["width"] <= 390, "v4 모바일 390: 절벽 차트 폭 ≤ 390")
+            ck.eq(mp.locator("#i18nCard .i18n-col").count(), 3, "v4 모바일 390: 다국어 3열(1열로 쌓임)")
+            ck.ok(mp.locator("#i18nCard .i18n-col").first.bounding_box()["width"] <= 390, "v4 모바일 390: 다국어 열 폭 ≤ 390")
+            mp.locator("#blindSpot").scroll_into_view_if_needed()
+            mp.wait_for_timeout(200)
+            shot = ev / "genrank-v4-mobile-cross.png"
+            mp.screenshot(path=str(shot))
+            summary["screenshots"].append({"path": str(shot), "size": shot.stat().st_size})
 
             # ---- v3: sticky 바 하단 간섭 없음 (padding-bottom·스크롤 여유) ----
             mp.goto(url, wait_until="load")
@@ -1038,7 +1509,8 @@ def main():
             ck.eq(len(country_pages), 12, "나라 페이지 12개")
             ck.eq(len(purpose_pages), 7, "질문 페이지 7개")
             all_pages = [ROOT / "index.html"] + country_pages + purpose_pages
-            pmeta = {"checked": 0, "titles": {}, "descs": {}, "bad": [], "jsonld": {}, "genrank_links": {}}
+            pmeta = {"checked": 0, "titles": {}, "descs": {}, "bad": [], "jsonld": {}, "genrank_links": {}, "og": {}}
+            og_urls = {}
             for f in all_pages:
                 rel = f.relative_to(ROOT).as_posix()
                 with urllib.request.urlopen(f"{base}/{rel}", timeout=10) as r:
@@ -1065,6 +1537,34 @@ def main():
                 # v3: og:url == canonical, og:title == title, 페이지별 고유 절대 주소
                 ck.ok(can and ogu and can.group(1) == ogu.group(1) == public_url(rel), f"canonical == og:url == {rel} (v3)")
                 ck.ok(ogt and t and ogt.group(1).strip() == t.group(1).strip(), f"og:title == title: {rel}")
+                # v4: 페이지별 고유 1200×630 OG 이미지 + twitter:image + 크기 메타 + 절대 URL(.. 없음)
+                twi = re.search(r'<meta name="twitter:image" content="([^"]+)"', body)
+                ow = re.search(r'<meta property="og:image:width" content="([^"]+)"', body)
+                oh = re.search(r'<meta property="og:image:height" content="([^"]+)"', body)
+                otp = re.search(r'<meta property="og:image:type" content="([^"]+)"', body)
+                og_file = OG_PAGE_MAP.get(rel, "")
+                exp_og = f"{SITE_URL}/assets/og/{og_file}"
+                pmeta["og"][rel] = og.group(1) if og else ""
+                ck.eq(og.group(1) if og else "", exp_og, f"v4 OG: {rel} og:image = 페이지 고유 절대 URL")
+                ck.eq(twi.group(1) if twi else "", exp_og, f"v4 OG: {rel} twitter:image == og:image")
+                ck.eq(ow.group(1) if ow else "", "1200", f"v4 OG: {rel} og:image:width 1200")
+                ck.eq(oh.group(1) if oh else "", "630", f"v4 OG: {rel} og:image:height 630")
+                ck.eq(otp.group(1) if otp else "", "image/png", f"v4 OG: {rel} og:image:type png")
+                ck.ok(".." not in pmeta["og"][rel], f"v4 OG: {rel} og:image에 상대경로 .. 없음 (v3 깨진 주소 수정)")
+                og_urls.setdefault(pmeta["og"][rel], []).append(rel)
+                og_path = ROOT / "assets" / "og" / og_file
+                ck.ok(og_file != "" and og_path.exists(), f"v4 OG 파일 존재: assets/og/{og_file}")
+                if og_path.exists():
+                    with Image.open(og_path) as oim:
+                        ck.eq(oim.size, (1200, 630), f"v4 OG 이미지 크기 1200×630: {og_file}")
+                        ck.eq(oim.format, "PNG", f"v4 OG 이미지 PNG: {og_file}")
+                try:
+                    with urllib.request.urlopen(f"{base}/assets/og/{og_file}", timeout=10) as r2:
+                        ck.eq(r2.status, 200, f"v4 OG HTTP 200: assets/og/{og_file}")
+                        ck.contains(r2.headers.get("Content-Type", "") or "", "image/png", f"v4 OG Content-Type image/png: {og_file}")
+                        ck.ok(len(r2.read()) > 20000, f"v4 OG 바이트 > 20000: {og_file}")
+                except Exception as e:  # noqa: BLE001
+                    ck.ok(False, f"v4 OG HTTP 실패: {og_file} ({e})")
                 # v3: WebApplication + FAQPage JSON-LD 모든 페이지
                 ld = re.search(r'<script type="application/ld\+json">(.*?)</script>', body, re.S)
                 parsed, types, app_url = None, [], ""
@@ -1095,6 +1595,17 @@ def main():
                 ck.ok('href=""' not in body, f"빈 href 없음: {rel}")
             ck.eq(len(set(pmeta["titles"].values())), 20, "20페이지 title 모두 고유")
             ck.eq(len(set(pmeta["descs"].values())), 20, "20페이지 description 모두 고유")
+            ck.eq(len(og_urls), 20, "v4: 20페이지 og:image 모두 고유(페이지별 1장씩)")
+            ck.ok(all(len(v) == 1 for v in og_urls.values()), "v4: og:image 1개당 페이지 1개(중복 없음)")
+            og_disk = sorted((ROOT / "assets" / "og").glob("*.png"))
+            ck.eq(len(og_disk), 20, "v4: assets/og/*.png 정확히 20장")
+            og_sizes = set()
+            for pth in og_disk:
+                with Image.open(pth) as oim:
+                    og_sizes.add(oim.size)
+            ck.eq(og_sizes, {(1200, 630)}, "v4: assets/og 20장 모두 1200×630")
+            summary["v4"]["og"] = {"count": len(og_urls), "files": len(og_disk), "unique": True,
+                                    "sample": {"index": OG_PAGE_MAP["index.html"], "country": OG_PAGE_MAP["countries/japan.html"], "purpose": OG_PAGE_MAP["purposes/first-trip.html"]}}
             ck.ok(all(n > 0 for n in pmeta["genrank_links"].values()), "20페이지 모두 GenRank.com 링크 보유")
             summary["pages"] = {"checked": pmeta["checked"], "bad": pmeta["bad"], "min_genrank_links": min(pmeta["genrank_links"].values()),
                                 "total_genrank_links": sum(pmeta["genrank_links"].values())}
