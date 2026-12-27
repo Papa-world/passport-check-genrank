@@ -855,5 +855,531 @@ window.GENRANK_DATA = {
       "overnight": false
     }
   ],
+  "i18n": {
+    "checkedAtKst": "2026-12-27 09:39",
+    "note": "GenRank.com API v2 rankings?language=en|ja 실측(HTTP 200, 2026-12-27 09:39 KST) 스냅샷 — 실시간 응답이 오면 그 값으로 다시 계산합니다.",
+    "indices": {
+      "en": {
+        "lang": "en",
+        "label": "영어(북미) 지수",
+        "cadence": "월간",
+        "weekStart": "2026-11-29",
+        "total": 83,
+        "generatedAt": "2026-12-27T00:39:51.260Z",
+        "checkedAtKst": "2026-12-27 09:39",
+        "rankings": [
+          {
+            "rank": 1,
+            "name": "Japan",
+            "score": 409.86,
+            "ko": "일본"
+          },
+          {
+            "rank": 2,
+            "name": "Portugal",
+            "score": 317.21,
+            "ko": null
+          },
+          {
+            "rank": 3,
+            "name": "Italy",
+            "score": 299.65,
+            "ko": "이탈리아"
+          },
+          {
+            "rank": 4,
+            "name": "Thailand",
+            "score": 293.12,
+            "ko": "태국"
+          },
+          {
+            "rank": 5,
+            "name": "Spain",
+            "score": 290.36,
+            "ko": "스페인"
+          },
+          {
+            "rank": 6,
+            "name": "Mexico",
+            "score": 264.55,
+            "ko": null
+          },
+          {
+            "rank": 7,
+            "name": "Vietnam",
+            "score": 239.37,
+            "ko": "베트남"
+          },
+          {
+            "rank": 8,
+            "name": "Iceland",
+            "score": 219.63,
+            "ko": null
+          },
+          {
+            "rank": 9,
+            "name": "New Zealand",
+            "score": 206.34,
+            "ko": null
+          },
+          {
+            "rank": 10,
+            "name": "Costa Rica",
+            "score": 172.07,
+            "ko": null
+          },
+          {
+            "rank": 11,
+            "name": "Greece",
+            "score": 156.26,
+            "ko": null
+          },
+          {
+            "rank": 12,
+            "name": "India",
+            "score": 146.27,
+            "ko": null
+          },
+          {
+            "rank": 13,
+            "name": "Norway",
+            "score": 128.24,
+            "ko": null
+          },
+          {
+            "rank": 14,
+            "name": "Switzerland",
+            "score": 125.84,
+            "ko": null
+          },
+          {
+            "rank": 15,
+            "name": "Singapore",
+            "score": 121.56,
+            "ko": "싱가포르"
+          },
+          {
+            "rank": 16,
+            "name": "Canada",
+            "score": 118.01,
+            "ko": null
+          },
+          {
+            "rank": 17,
+            "name": "France",
+            "score": 115.74,
+            "ko": null
+          },
+          {
+            "rank": 18,
+            "name": "Ireland",
+            "score": 106.87,
+            "ko": null
+          },
+          {
+            "rank": 19,
+            "name": "Peru",
+            "score": 82.0,
+            "ko": null
+          },
+          {
+            "rank": 20,
+            "name": "Malaysia",
+            "score": 76.84,
+            "ko": null
+          },
+          {
+            "rank": 21,
+            "name": "Nepal",
+            "score": 71.4,
+            "ko": null
+          },
+          {
+            "rank": 22,
+            "name": "China",
+            "score": 71.04,
+            "ko": null
+          },
+          {
+            "rank": 23,
+            "name": "Finland",
+            "score": 70.71,
+            "ko": null
+          },
+          {
+            "rank": 24,
+            "name": "Cambodia",
+            "score": 70.31,
+            "ko": null
+          },
+          {
+            "rank": 25,
+            "name": "Panama",
+            "score": 69.65,
+            "ko": null
+          },
+          {
+            "rank": 26,
+            "name": "Laos",
+            "score": 69.29,
+            "ko": "라오스"
+          },
+          {
+            "rank": 27,
+            "name": "Australia (place)",
+            "score": 57.68,
+            "ko": null
+          },
+          {
+            "rank": 28,
+            "name": "Albania",
+            "score": 57.3,
+            "ko": null
+          },
+          {
+            "rank": 29,
+            "name": "Indonesia",
+            "score": 55.51,
+            "ko": "인도네시아"
+          },
+          {
+            "rank": 30,
+            "name": "Turkey",
+            "score": 52.28,
+            "ko": null
+          },
+          {
+            "rank": 31,
+            "name": "Bolivia",
+            "score": 51.98,
+            "ko": null
+          },
+          {
+            "rank": 32,
+            "name": "Austria",
+            "score": 51.56,
+            "ko": null
+          },
+          {
+            "rank": 33,
+            "name": "Denmark",
+            "score": 51.12,
+            "ko": null
+          },
+          {
+            "rank": 34,
+            "name": "Morocco",
+            "score": 48.26,
+            "ko": null
+          },
+          {
+            "rank": 35,
+            "name": "Slovenia",
+            "score": 48.0,
+            "ko": null
+          },
+          {
+            "rank": 36,
+            "name": "Guatemala (place)",
+            "score": 43.8,
+            "ko": null
+          },
+          {
+            "rank": 37,
+            "name": "Sweden",
+            "score": 42.56,
+            "ko": null
+          },
+          {
+            "rank": 38,
+            "name": "Egypt",
+            "score": 40.03,
+            "ko": "이집트"
+          },
+          {
+            "rank": 39,
+            "name": "Romania",
+            "score": 39.0,
+            "ko": null
+          },
+          {
+            "rank": 40,
+            "name": "Taiwan",
+            "score": 38.74,
+            "ko": "대만"
+          },
+          {
+            "rank": 41,
+            "name": "Bosnia and Herzegovina",
+            "score": 36.6,
+            "ko": null
+          },
+          {
+            "rank": 42,
+            "name": "South Africa",
+            "score": 36.06,
+            "ko": null
+          },
+          {
+            "rank": 43,
+            "name": "United States",
+            "score": 35.78,
+            "ko": null
+          },
+          {
+            "rank": 44,
+            "name": "Colombia",
+            "score": 35.68,
+            "ko": null
+          },
+          {
+            "rank": 45,
+            "name": "Georgia",
+            "score": 34.85,
+            "ko": null
+          },
+          {
+            "rank": 46,
+            "name": "Sri Lanka",
+            "score": 31.53,
+            "ko": null
+          },
+          {
+            "rank": 47,
+            "name": "Nicaragua",
+            "score": 31.42,
+            "ko": null
+          },
+          {
+            "rank": 48,
+            "name": "Netherlands",
+            "score": 31.41,
+            "ko": null
+          },
+          {
+            "rank": 49,
+            "name": "North Macedonia",
+            "score": 29.49,
+            "ko": null
+          },
+          {
+            "rank": 50,
+            "name": "Bulgaria",
+            "score": 29.12,
+            "ko": null
+          }
+        ]
+      },
+      "ja": {
+        "lang": "ja",
+        "label": "일본어 지수",
+        "cadence": "월간",
+        "weekStart": "2026-11-29",
+        "total": 29,
+        "generatedAt": "2026-12-27T00:39:51.638Z",
+        "checkedAtKst": "2026-12-27 09:39",
+        "rankings": [
+          {
+            "rank": 1,
+            "name": "台湾",
+            "score": 230.99,
+            "ko": "대만"
+          },
+          {
+            "rank": 2,
+            "name": "韓国",
+            "score": 185.2,
+            "ko": null
+          },
+          {
+            "rank": 3,
+            "name": "タイ",
+            "score": 145.07,
+            "ko": "태국"
+          },
+          {
+            "rank": 4,
+            "name": "ベトナム",
+            "score": 130.79,
+            "ko": "베트남"
+          },
+          {
+            "rank": 5,
+            "name": "シンガポール",
+            "score": 70.53,
+            "ko": "싱가포르"
+          },
+          {
+            "rank": 6,
+            "name": "マレーシア",
+            "score": 45.81,
+            "ko": null
+          },
+          {
+            "rank": 7,
+            "name": "イタリア",
+            "score": 44.83,
+            "ko": "이탈리아"
+          },
+          {
+            "rank": 8,
+            "name": "フランス",
+            "score": 39.93,
+            "ko": null
+          },
+          {
+            "rank": 9,
+            "name": "オーストラリア",
+            "score": 34.98,
+            "ko": null
+          },
+          {
+            "rank": 10,
+            "name": "スペイン",
+            "score": 30.91,
+            "ko": "스페인"
+          },
+          {
+            "rank": 11,
+            "name": "フィリピン",
+            "score": 27.12,
+            "ko": "필리핀"
+          },
+          {
+            "rank": 12,
+            "name": "ニュージーランド",
+            "score": 22.66,
+            "ko": null
+          },
+          {
+            "rank": 13,
+            "name": "アメリカ",
+            "score": 20.28,
+            "ko": null
+          },
+          {
+            "rank": 14,
+            "name": "Grab",
+            "score": 18.44,
+            "ko": null
+          },
+          {
+            "rank": 15,
+            "name": "ハンガリー",
+            "score": 13.5,
+            "ko": null
+          },
+          {
+            "rank": 16,
+            "name": "メキシコ",
+            "score": 13.21,
+            "ko": null
+          },
+          {
+            "rank": 17,
+            "name": "ジョージア（国）",
+            "score": 13.17,
+            "ko": null
+          },
+          {
+            "rank": 18,
+            "name": "アルバニア",
+            "score": 13.07,
+            "ko": null
+          },
+          {
+            "rank": 19,
+            "name": "カンボジア",
+            "score": 11.51,
+            "ko": null
+          },
+          {
+            "rank": 20,
+            "name": "インドネシア",
+            "score": 9.56,
+            "ko": "인도네시아"
+          },
+          {
+            "rank": 21,
+            "name": "ネパール",
+            "score": 8.93,
+            "ko": null
+          },
+          {
+            "rank": 22,
+            "name": "インド",
+            "score": 8.7,
+            "ko": null
+          },
+          {
+            "rank": 23,
+            "name": "スリランカ",
+            "score": 7.92,
+            "ko": null
+          },
+          {
+            "rank": 24,
+            "name": "グアテマラ",
+            "score": 7.81,
+            "ko": null
+          },
+          {
+            "rank": 25,
+            "name": "ボリビア",
+            "score": 7.62,
+            "ko": null
+          },
+          {
+            "rank": 26,
+            "name": "ポーランド",
+            "score": 7.46,
+            "ko": null
+          },
+          {
+            "rank": 27,
+            "name": "ルーマニア",
+            "score": 7.46,
+            "ko": null
+          },
+          {
+            "rank": 28,
+            "name": "トルコ",
+            "score": 7.32,
+            "ko": null
+          },
+          {
+            "rank": 29,
+            "name": "モンゴル",
+            "score": 7.26,
+            "ko": null
+          }
+        ]
+      }
+    },
+    "nameMap": {
+      "en": {
+        "Japan": "일본",
+        "Italy": "이탈리아",
+        "Thailand": "태국",
+        "Spain": "스페인",
+        "Vietnam": "베트남",
+        "Singapore": "싱가포르",
+        "Laos": "라오스",
+        "Indonesia": "인도네시아",
+        "Egypt": "이집트",
+        "Taiwan": "대만"
+      },
+      "ja": {
+        "台湾": "대만",
+        "タイ": "태국",
+        "ベトナム": "베트남",
+        "シンガポール": "싱가포르",
+        "イタリア": "이탈리아",
+        "スペイン": "스페인",
+        "フィリピン": "필리핀",
+        "インドネシア": "인도네시아"
+      }
+    }
+  },
   "checkedOn": "2026-12-25"
 };

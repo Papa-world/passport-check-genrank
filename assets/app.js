@@ -117,7 +117,7 @@
 
   /* ---------------- live GenRank.com API state (primary data source) ---------------- */
   var api = {
-    state: 'idle',      // idle | snapshot | loading | live | error
+    state: 'idle',      // idle | snapshot | loading | live | empty | error
     reason: '',
     code: '',
     httpStatus: null,
@@ -130,6 +130,8 @@
     apiVersion: 'v2',
     fetchedAt: 0,
     attempts: 0,
+    slow: false,        // v4: 1200ms 넘게 응답이 없으면 true (느린 응답 안내)
+    elapsedMs: 0,
     rankings: [],       // [{name, rank, score, previous_rank}]
     byName: {}          // name -> entry (only countries this app has rules for)
   };
@@ -155,12 +157,14 @@
   function curEditionKo() { return koDate(curWeekStart()); }
   function originTextPlain() {
     if (isLive()) return 'GenRank.com API v2 실시간 응답 (' + api.generatedLabel + ' KST 생성 · ' + api.weekLabel + '주 · ' + api.total + '개국 중 ' + api.count + '개국 수신)';
+    if (api.state === 'empty') return '실시간 API 빈 결과(' + api.reason + ') — 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 임시 표시';
     if (api.state === 'error') return '실시간 API 연결 실패(' + api.reason + ') — 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 임시 표시';
     return '저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)';
   }
   function apiTagHTML() {
     if (isLive()) return '<span class="api-tag" title="GenRank.com API v2 실시간 응답에서 받은 값입니다">실시간 API</span>';
     if (api.state === 'error') return '<span class="api-tag is-snapshot" title="실시간 API 연결 실패 — 저장 스냅샷 값으로 대체 표시 중">스냅샷 대체</span>';
+    if (api.state === 'empty') return '<span class="api-tag is-snapshot" title="실시간 API가 빈 결과를 돌려줘 저장 스냅샷으로 대체 표시 중">빈 결과 · 스냅샷 대체</span>';
     return '<span class="api-tag is-snapshot" title="저장 스냅샷 값">스냅샷</span>';
   }
   // 순위 배열: 실시간 API 응답이 있으면 그것이 1차 데이터, 없을 때만 저장 스냅샷
@@ -738,10 +742,12 @@
 
     var originBadge = isLive()
       ? '<span class="api-tag">실시간 API 응답</span>'
-      : (api.state === 'error' ? '<span class="api-tag is-snapshot">스냅샷 대체 · API 실패</span>' : '<span class="api-tag is-snapshot">저장 스냅샷</span>');
+      : (api.state === 'error' ? '<span class="api-tag is-snapshot">스냅샷 대체 · API 실패</span>' : (api.state === 'empty' ? '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span>' : '<span class="api-tag is-snapshot">저장 스냅샷</span>'));
     var originLine;
     if (isLive()) {
       originLine = '국가 순위·점수: <strong>GenRank.com API v2 실시간 응답</strong> — GET /api/genrank/categories/' + esc(DATA.meta.categoryKey) + '/rankings · ' + esc(api.generatedLabel) + ' KST 생성 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 측정 주 ' + esc(api.weekLabel) + ' (' + esc(koDate(api.weekStart)) + ' 에디션)';
+    } else if (api.state === 'empty') {
+      originLine = '실시간 API 빈 결과(' + esc(api.reason) + ') — 국가 순위·점수는 <strong>마지막 저장 스냅샷</strong>(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중';
     } else if (api.state === 'error') {
       originLine = '실시간 API 연결 실패(' + esc(api.reason) + ') — 국가 순위·점수는 <strong>마지막 저장 스냅샷</strong>(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중';
     } else {
@@ -752,7 +758,7 @@
       (res.kind === 'question' && res.purpose.qUrl ? '<a href="' + esc(res.purpose.qUrl) + '" target="_blank" rel="noopener">질문 GenRank 원문 ↗</a>' : '') +
       '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a></span>';
     var eyebrowBadge = res.kind === 'question'
-      ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : ''))
+      ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : (api.state === 'empty' ? ' <span class="api-tag is-snapshot">국가 순위 빈 결과 · 스냅샷 대체</span>' : '')))
       : originBadge;
 
     var tally = n === 1
@@ -795,6 +801,7 @@
           '<p class="copy-status" id="copyStatus" role="status" aria-live="polite"></p>' +
         '</aside>' +
       '</div>' +
+      receiptHTML(res) +
       '<p class="result-note"><strong>측정 주:</strong> GenRank.com ' + esc(week) + '주 (' + esc(res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo()) + ' 에디션) · 규정 확인일 ' + esc(DATA.meta.fetchedAt) + '. ' +
       '데이터 출처: <a href="' + esc(sourceUrl) + '" target="_blank" rel="noopener">' + esc(sourceText) + '</a> · ' +
       '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a>. ' +
@@ -811,6 +818,7 @@
     }
     draw();
     state.lastChartDraw = draw;
+    drawReceipt(res);
 
     if (!opts || !opts.noScroll) {
       var reduce = false;
@@ -827,6 +835,7 @@
   function renderModeBadge() {
     if (api.state === 'live') setBadge('live', '실시간 API · ' + api.weekLabel + '주', 'GenRank.com API v2에서 방금 받은 순위');
     else if (api.state === 'error') setBadge('error', '스냅샷 · API 실패', '실시간 API 연결 실패 — 마지막 저장 스냅샷으로 표시 중');
+    else if (api.state === 'empty') setBadge('empty', '빈 결과 · 스냅샷', '실시간 API가 빈 결과를 돌려줘 마지막 저장 스냅샷으로 표시 중');
     else if (api.state === 'loading') setBadge('loading', 'API 연결 중…', 'GenRank.com API v2 응답을 기다리는 중');
     else setBadge('snapshot', '스냅샷 ' + DATA.meta.editionWeek, '저장 스냅샷(GenRank.com ' + DATA.meta.editionWeek + '주)');
   }
@@ -836,18 +845,29 @@
     var bar = $('#apiStatus');
     if (!bar) return;
     bar.setAttribute('data-api-state', api.state);
+    bar.setAttribute('data-slow', (api.state === 'loading' && api.slow) ? '1' : '0');
     var inner;
     if (api.state === 'live') {
+      var slowNote = (api.slow || api.elapsedMs >= 1200) ? ' · 응답 ' + (api.elapsedMs / 1000).toFixed(1) + '초 소요(늦은 응답)' : '';
       inner = '<span class="api-dot" aria-hidden="true"></span>' +
         '<span class="api-text"><strong>실시간 API 응답</strong> · GenRank.com API v2 · <b>' + esc(api.weekLabel) + '주</b> · ' +
-        esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 생성 ' + esc(api.generatedLabel) + ' KST</span>' +
+        esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 생성 ' + esc(api.generatedLabel) + ' KST' + esc(slowNote) + '</span>' +
         '<button type="button" class="api-btn" id="apiReloadBtn">다시 불러오기</button>';
+    } else if (api.state === 'empty') {
+      inner = '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>빈 결과 — API가 HTTP 200으로 응답했지만 순위 데이터가 비어 있습니다</strong> (' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중</span>' +
+        '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
     } else if (api.state === 'error') {
       inner = '<span class="api-dot" aria-hidden="true"></span>' +
         '<span class="api-text"><strong>실시간 API 연결 실패</strong> (' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중</span>' +
         '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
     } else if (api.state === 'loading') {
-      inner = '<span class="api-dot is-loading" aria-hidden="true"></span><span class="api-text"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>';
+      if (api.slow) {
+        inner = '<span class="api-dot is-loading" aria-hidden="true"></span>' +
+          '<span class="api-text"><strong>응답이 느립니다 — 실시간 API 불러오는 중…</strong> 1.2초 넘게 기다리는 중입니다 · GenRank.com API v2 · 연결이 끊긴 것은 아니에요 (최대 8초 후 중단)</span>';
+      } else {
+        inner = '<span class="api-dot is-loading" aria-hidden="true"></span><span class="api-text"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>';
+      }
     } else {
       inner = '<span class="api-dot" aria-hidden="true"></span><span class="api-text"><strong>저장 스냅샷 모드</strong> · GenRank.com ' + esc(DATA.meta.editionWeek) + '주 (' + esc(DATA.meta.fetchedAt) + ' 확인) · API 프록시 미설정</span>';
     }
@@ -855,6 +875,7 @@
     bar.innerHTML = inner;
   }
   function apiErrorReason(err) {
+    if (err && (err.name === 'AbortError' || /abort/i.test(String(err.message || '')))) return '응답 시간 초과 — 8초 안에 응답이 오지 않아 중단';
     var status = err && err.httpStatus;
     var code = err && err.code ? String(err.code) : '';
     var suffix = code && /^[A-Z_]+$/.test(code) ? ' · ' + code : '';
@@ -866,6 +887,24 @@
     if (status === 500) return '서버 오류 HTTP 500' + suffix;
     if (status === 200) return '응답에 순위 데이터가 없음' + suffix;
     return 'HTTP ' + status + suffix;
+  }
+  // v4: HTTP 200 응답이 비어 있는지(빈 배열·필수 필드 누락·규정 대조 국가 없음) 검사 → 문제 없으면 null
+  function inspectLiveRankings(json) {
+    var list = json && Array.isArray(json.rankings) ? json.rankings : null;
+    if (!list) return { code: 'NO_RANKINGS_FIELD', text: 'rankings 필드가 없음' };
+    if (!list.length) return { code: 'EMPTY_RANKINGS', text: 'rankings가 빈 배열' };
+    var valid = 0, known = 0;
+    list.forEach(function (r) {
+      if (!r || typeof r.name !== 'string' || !r.name.trim()) return;
+      var rank = typeof r.rank === 'number' ? r.rank : (typeof r.position === 'number' ? r.position : null);
+      var score = typeof r.score === 'number' ? r.score : (typeof r.value === 'number' ? r.value : null);
+      if (rank == null || score == null) return;
+      valid++;
+      if (DATA.countries[r.name]) known++;
+    });
+    if (!valid) return { code: 'EMPTY_FIELDS', text: '필수 필드(name·rank·score)가 비어 있음' };
+    if (!known) return { code: 'NO_RULE_COUNTRY', text: '규정 대조 12개국이 응답에 없음' };
+    return null;
   }
   function applyLiveRankings(json) {
     var list = json && Array.isArray(json.rankings) ? json.rankings : null;
@@ -896,6 +935,10 @@
     return true;
   }
   function markApiError(err) {
+    if (err && err.httpStatus === 200) {
+      setApiEmpty({ code: err.code || 'INVALID_JSON', text: err.code === 'INVALID_JSON' ? '응답 본문이 JSON이 아님' : '응답에 순위 데이터가 없음' });
+      return;
+    }
     api.state = 'error';
     api.reason = apiErrorReason(err);
     api.httpStatus = (err && err.httpStatus) || null;
@@ -903,14 +946,32 @@
     renderApiStatus();
     try { refreshAfterApiChange(); } catch (e) {}
   }
+  function setApiEmpty(problem) {
+    api.state = 'empty';
+    api.httpStatus = 200;
+    api.code = (problem && problem.code) || 'EMPTY_RANKINGS';
+    api.reason = 'HTTP 200 · ' + api.code + ' — ' + ((problem && problem.text) || '순위 데이터가 비어 있음');
+    api.slow = false;
+    renderApiStatus();
+    try { refreshAfterApiChange(); } catch (e) {}
+  }
   function fetchLiveApi() {
     var url = genrankUrl();
     if (!url) { api.state = 'snapshot'; renderApiStatus(); return; }
     api.state = 'loading';
+    api.slow = false;
+    api.elapsedMs = 0;
     api.attempts++;
     renderApiStatus();
-    var ctrl = null, timer = null;
-    try { ctrl = new AbortController(); timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000); } catch (e) {}
+    var started = Date.now();
+    var ctrl = null, timer = null, slowTimer = null;
+    try {
+      ctrl = new AbortController();
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000);
+      slowTimer = setTimeout(function () {
+        if (api.state === 'loading') { api.slow = true; renderApiStatus(); }
+      }, 1200);
+    } catch (e) {}
     fetch(url, { signal: ctrl ? ctrl.signal : undefined, headers: { Accept: 'application/json' }, cache: 'no-store' })
       .then(function (r) {
         return r.text().then(function (txt) {
@@ -927,18 +988,25 @@
         });
       })
       .then(function (json) {
-        if (applyLiveRankings(json)) {
+        api.elapsedMs = Date.now() - started;
+        var problem = inspectLiveRankings(json);
+        if (!problem && applyLiveRankings(json)) {
           api.state = 'live';
           api.reason = '';
           renderApiStatus();
           try { refreshAfterApiChange(); } catch (e) {}
         } else {
-          markApiError({ httpStatus: 200, code: 'EMPTY_RANKINGS' });
+          setApiEmpty(problem || { code: 'EMPTY_RANKINGS', text: '순위 데이터가 비어 있음' });
         }
       }, function (err) {
+        api.elapsedMs = Date.now() - started;
         markApiError(err);
       })
-      .then(function () { if (timer) clearTimeout(timer); });
+      .then(function () {
+        if (timer) clearTimeout(timer);
+        if (slowTimer) clearTimeout(slowTimer);
+        fetchI18n();   // v4: 다국어 지수(en·ja)도 뒤이어 갱신
+      });
   }
   function refreshAfterApiChange() {
     updateWeekLabels();
@@ -997,7 +1065,7 @@
     if (state.lossExp) return state.lossExp;
     var saved = readSavedPassport();
     if (saved) return saved.exp;
-    return addDays(TODAY, 122);
+    return addDays(TODAY, 200);
   }
   function lossData(exp) {
     var pd = paradoxData();
@@ -1210,8 +1278,560 @@
     if (st) {
       if (isLive()) st.innerHTML = '<span class="api-tag">실시간 API 응답</span> GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준으로 계산했습니다.';
       else if (api.state === 'error') st.innerHTML = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'empty') st.innerHTML = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
       else if (api.state === 'loading') st.innerHTML = '<span class="api-tag is-snapshot">불러오는 중</span> 실시간 API 응답을 기다리는 동안 저장 스냅샷 기준으로 표시합니다.';
       else st.innerHTML = '<span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com ' + esc(DATA.meta.editionWeek) + '주(' + esc(DATA.meta.fetchedAt) + ' 확인) 기준입니다.';
+    }
+    try { renderCrossInsights(); } catch (e) {}
+  }
+
+  /* ========================================================================
+   * v4: 출입국 판정 도장 — 여권 생존 탑승권 / 탈락 영수증 (Canvas → PNG)
+   * ======================================================================== */
+  function receiptData(res) {
+    if (!res) return null;
+    var evals = res.evals, n = res.n;
+    var alive = res.passCount + res.cautionCount;
+    var top = evals[0];
+    var stamp = top.verdict === 'fail' ? 'DENIED' : 'PASS';
+    // 탈락한 나라 중 국가 카테고리 점수(GenRank.com)가 가장 높은 곳 — 대안의 점수와 같은 저울(rankInfo).
+    var fails = evals.filter(function (e) { return e.verdict === 'fail'; });
+    fails.sort(function (a, b) { return Number(rankInfo(b.name).score) - Number(rankInfo(a.name).score); });
+    var topFail = fails[0] || null;
+    var alt = topFail ? bestAlternative(res.input, topFail.name) : null;
+    return {
+      n: n, alive: alive, passCount: res.passCount, cautionCount: res.cautionCount, failCount: res.failCount,
+      survival: n ? alive / n * 100 : 0, stamp: stamp, top: top, topFail: topFail, alt: alt,
+      topFailScore: topFail ? Number(rankInfo(topFail.name).score) : null,
+      exp: res.input.exp, dep: res.input.dep, nights: res.input.nights, entry: top.entry, ret: top.ret,
+      week: res.kind === 'question' ? (res.purpose.week || DATA.meta.editionWeek) : curWeek(),
+      editionKo: res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo(),
+      catWeek: curWeek(), catEditionKo: curEditionKo(),
+      purposeLabel: res.kind === 'direct' ? '직접 고른 나라' : (res.kind === 'category' ? '인기 전체' : res.purpose.label),
+      question: res.kind === 'question' ? res.purpose.question : ''
+    };
+  }
+  function receiptSourceLine(d) {
+    if (d.question) return 'GenRank.com 질문 결과 ' + d.week + '주 (' + d.editionKo + ' 에디션) · 국가 순위 ' + d.catWeek + '주 · 출처: GenRank.com';
+    return 'GenRank.com ' + d.week + '주 (' + d.editionKo + ' 에디션) · 출처: GenRank.com';
+  }
+  function receiptAltLine(d) {
+    if (d.topFail && d.alt) {
+      var diff = d.alt.score - d.topFailScore;
+      var diffTxt = diff > 0 ? '+' + diff.toFixed(1) + '점' : (diff < 0 ? '−' + Math.abs(diff).toFixed(1) + '점' : '동점');
+      return {
+        main: d.alt.name + ' · ' + d.alt.score.toFixed(1) + '점 · ' + d.alt.ruleShort + ' · ' + (d.alt.ev.verdict === 'pass' ? '+' + d.alt.ev.margin + '일 여유' : '주의 +' + d.alt.ev.margin + '일'),
+        sub: '탈락 ' + d.topFail.name + '(' + d.topFailScore.toFixed(1) + '점) 대비 ' + diffTxt
+      };
+    }
+    if (d.topFail) return { main: '대안 없음 — 12개국 모두 불가', sub: '정부24 여권 재발급이 먼저입니다' };
+    return { main: '대안 필요 없음 — 전부 갈 수 있어요', sub: 'AI가 꼽은 ' + d.n + '곳 모두 내 여권으로 입국 가능' };
+  }
+  function receiptFailLine(d) {
+    if (!d.topFail) return '탈락 없음 — AI가 꼽은 ' + d.n + '곳 모두 갈 수 있어요';
+    return d.topFail.name + ' · ' + d.topFailScore.toFixed(1) + '점 · ' + Math.abs(d.topFail.margin) + '일 부족 (' + d.topFail.c.ruleLabel + ')';
+  }
+  function receiptHTML(res) {
+    var d = receiptData(res);
+    if (!d) return '';
+    var alt = receiptAltLine(d);
+    return '<section class="receipt-card" id="receiptCard" aria-labelledby="receiptTitle">' +
+      '<div class="receipt-head">' +
+        '<p class="receipt-eyebrow">출입국 심사 스타일 · 여권 생존 탑승권 / 탈락 영수증 <span class="receipt-spec">PNG 1080×1350</span></p>' +
+        '<h3 id="receiptTitle">출입국 판정 <mark class="' + (d.stamp === 'PASS' ? 'is-pass' : 'is-denied') + '">' + d.stamp + '</mark> — AI가 꼽은 TOP ' + d.n + ' 중 내 여권 생존율 <mark>' + d.survival.toFixed(1) + '%</mark></h3>' +
+        '<p class="receipt-sub">이 카드를 인스타 스토리·단톡방에 바로 올려 보세요. [PNG 저장]으로 내려받거나 [공유 링크 복사]로 같은 검산 결과를 보냅니다.</p>' +
+      '</div>' +
+      '<div class="receipt-body">' +
+        '<figure class="receipt-figure"><canvas id="receiptCanvas" width="1080" height="1350" role="img" aria-label="여권 생존 탑승권 — 출입국 판정 ' + d.stamp + ', AI가 꼽은 TOP ' + d.n + ' 중 내 여권 생존율 ' + d.survival.toFixed(1) + '%"></canvas></figure>' +
+        '<div class="receipt-side">' +
+          '<dl class="receipt-facts" id="receiptSummary">' +
+            '<div><dt>판정 도장</dt><dd><b>' + d.stamp + '</b> · AI 1순위 ' + esc(d.top.name) + ' ' + verdictWord(d.top.verdict) + '</dd></div>' +
+            '<div><dt>생존율</dt><dd><b>' + d.survival.toFixed(1) + '%</b> — AI가 꼽은 TOP ' + d.n + ' 중 ' + d.alive + '곳 가능 (' + d.passCount + '곳 가능 · ' + d.cautionCount + '곳 주의 · ' + d.failCount + '곳 불가)</dd></div>' +
+            '<div><dt>탈락한 최고 AI 추천</dt><dd>' + esc(receiptFailLine(d)) + '</dd></div>' +
+            '<div><dt>가장 점수 손실이 적은 대안</dt><dd>' + esc(alt.main) + '<small>' + esc(alt.sub) + '</small></dd></div>' +
+            '<div><dt>기준일 · 출처</dt><dd>기준일 ' + TODAY + ' · 출국 ' + esc(d.dep) + ' · ' + d.nights + '박 ' + (d.nights + 1) + '일 · 여권 ' + esc(d.exp) + ' 만료 · ' + esc(receiptSourceLine(d)) + '</dd></div>' +
+          '</dl>' +
+          '<div class="receipt-actions">' +
+            '<button type="button" class="btn btn-primary btn-sm" id="receiptPngBtn">PNG 저장</button>' +
+            '<button type="button" class="btn btn-outline btn-sm" id="receiptShareBtn">공유 링크 복사</button>' +
+          '</div>' +
+          '<p class="receipt-status" id="receiptStatus" role="status" aria-live="polite"></p>' +
+          '<p class="receipt-fine">Canvas로 이 브라우저에서만 그립니다. 카드 맨 아래에 출처: GenRank.com 이 들어갑니다.</p>' +
+        '</div>' +
+      '</div></section>';
+  }
+  function setReceiptStatus(msg) {
+    var el = $('#receiptStatus');
+    if (el) el.textContent = msg;
+  }
+  function renderReceiptCanvas(cv, d) {
+    var ctx = cv.getContext && cv.getContext('2d');
+    if (!ctx || !d) return;
+    var W = 1080, H = 1350;
+    var INK = '#14212D', INK2 = '#36434F', MUTED = '#66717C', PAPER = '#F4EFE4', PAPER2 = '#FBF8F1', LINE = '#D7CDBA', LINE2 = '#BDB09A', RED = '#B3382C', RED_INK = '#8B281F', RED_SOFT = '#F5E2DD', GREEN = '#1C5B47', GREEN_SOFT = '#DDEAE2', AMBER = '#93600F';
+    var SANS = '"Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+    var MONO = 'ui-monospace, Menlo, Consolas, "Liberation Mono", monospace';
+    function F(weight, size) { return weight + ' ' + size + 'px ' + SANS; }
+    function M(weight, size) { return weight + ' ' + size + 'px ' + MONO; }
+    function setFont(weight, size, mono) { ctx.font = mono ? M(weight, size) : F(weight, size); }
+    function fitFont(text, weight, size, maxW, minSize, mono) {
+      var s = size;
+      setFont(weight, s, mono);
+      while (s > minSize && ctx.measureText(text).width > maxW) { s -= 2; setFont(weight, s, mono); }
+      return s;
+    }
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+    }
+    function verdictColor(v) { return v === 'pass' ? GREEN : (v === 'caution' ? AMBER : RED); }
+    function verdictWord(v) { return v === 'pass' ? '가능' : v === 'caution' ? '주의' : '불가'; }
+
+    // 종이 배경 + 이중 테두리
+    ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.strokeRect(24, 24, W - 48, H - 48);
+    ctx.strokeStyle = LINE2; ctx.lineWidth = 1.5; ctx.strokeRect(34, 34, W - 68, H - 68);
+
+    // 상단 잉크 밴드 (탑승권 헤더)
+    ctx.fillStyle = INK; ctx.fillRect(34, 34, W - 68, 140);
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.fillStyle = PAPER; setFont(800, 44); ctx.fillText('여권검산', 66, 104);
+    setFont(600, 21); ctx.fillText('PASSPORT CHECK · 여권 생존 탑승권', 258, 102);
+    ctx.textAlign = 'right'; setFont(600, 20, true); ctx.fillStyle = '#C9D3DC';
+    ctx.fillText('BOARDING PASS · No. 0758-' + TODAY.replace(/-/g, ''), W - 66, 102);
+    ctx.textAlign = 'left';
+
+    // 절취선
+    ctx.setLineDash([14, 10]); ctx.strokeStyle = LINE2; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(34, 208); ctx.lineTo(W - 34, 208); ctx.stroke(); ctx.setLineDash([]);
+
+    // 킥커
+    ctx.fillStyle = RED; setFont(600, 30);
+    ctx.fillText('AI가 꼽은 ' + d.purposeLabel + ' TOP ' + d.n + ' 중 내 여권 생존율', 64, 272);
+
+    // 큰 생존율 숫자
+    var bigTxt = d.survival.toFixed(1) + '%';
+    var bigSize = fitFont(bigTxt, 800, 150, 430, 84);
+    ctx.fillStyle = d.alive === 0 ? RED : (d.alive === d.n ? GREEN : INK);
+    setFont(800, bigSize); ctx.fillText(bigTxt, 60, 448);
+    var bigW = ctx.measureText(bigTxt).width;
+    var infoX = 60 + bigW + 34;
+    var infoW = 742 - infoX;
+    if (infoW > 120) {
+      ctx.fillStyle = INK2; fitFont('AI가 꼽은 ' + d.n + '곳 중', 600, 30, infoW, 18); ctx.fillText('AI가 꼽은 ' + d.n + '곳 중', infoX, 350);
+      ctx.fillStyle = INK; fitFont(d.alive + '곳 입국 가능', 800, 42, infoW, 20); ctx.fillText(d.alive + '곳 입국 가능', infoX, 402);
+      ctx.fillStyle = MUTED; fitFont(d.failCount + '곳 불가 · ' + d.cautionCount + '곳 주의', 600, 25, infoW, 16); ctx.fillText(d.failCount + '곳 불가 · ' + d.cautionCount + '곳 주의', infoX, 440);
+    }
+
+    // 출입국 판정 도장 (PASS / DENIED)
+    (function () {
+      var cx = 884, cy = 352, r = 132;
+      var col = d.stamp === 'PASS' ? GREEN : RED;
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(-9 * Math.PI / 180);
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.textAlign = 'center';
+      ctx.lineWidth = 9; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(0, 0, r - 16, 0, Math.PI * 2); ctx.stroke();
+      fitFont(d.stamp, 800, 86, r * 1.7, 44); ctx.fillText(d.stamp, 0, 14);
+      setFont(600, 22); ctx.fillText('AI 1위 ' + d.top.name, 0, 54);
+      setFont(600, 22);
+      ctx.fillText(d.top.verdict === 'fail' ? (Math.abs(d.top.margin) + '일 부족') : (d.top.verdict === 'caution' ? ('여유 ' + d.top.margin + '일') : '입국 가능'), 0, 82);
+      ctx.restore(); ctx.textAlign = 'left';
+    })();
+
+    // 구분선
+    ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(64, 512); ctx.lineTo(W - 64, 512); ctx.stroke();
+
+    // 나라별 라인 아이템
+    var n = d.n, rowH = n <= 2 ? 140 : (n === 3 ? 122 : (n === 4 ? 92 : 74));
+    var areaTop = 536, areaBottom = 930;
+    var rowsTop = areaTop + Math.max(0, Math.floor((areaBottom - areaTop - n * rowH) / 2));
+    d.res = d.res || null;
+    var evals = state.lastResult ? state.lastResult.evals : [d.top];
+    for (var i = 0; i < evals.length; i++) {
+      var ev = evals[i], it = ev.item, y0 = rowsTop + i * rowH;
+      ctx.strokeStyle = LINE; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(64, y0); ctx.lineTo(W - 64, y0); ctx.stroke();
+      var nameBase = y0 + Math.min(58, Math.round(rowH * 0.52));
+      ctx.fillStyle = RED_INK; setFont(600, 26, true); ctx.fillText('#' + it.rank, 64, nameBase);
+      ctx.fillStyle = INK; setFont(800, rowH >= 100 ? 46 : 40); ctx.fillText(ev.name, 132, nameBase);
+      var nw = ctx.measureText(ev.name).width;
+      ctx.fillStyle = MUTED; fitFont(ev.c.ruleLabel, 600, 22, W - 420 - (132 + nw + 18), 14);
+      if (132 + nw + 18 < W - 430) ctx.fillText(ev.c.ruleLabel, 132 + nw + 18, nameBase - 4);
+      ctx.fillStyle = MUTED; setFont(400, 20);
+      var subLine = 'GenRank ' + Number(rankInfo(ev.name).score).toFixed(1) + '점 · ' + ev.c.ruleShort + ' · ' + ev.entry + ' 입국 / ' + ev.ret + ' 귀국';
+      fitFont(subLine, 400, 20, W - 132 - 240, 13); ctx.fillText(subLine, 132, nameBase + 30);
+      ctx.textAlign = 'right'; ctx.fillStyle = verdictColor(ev.verdict); setFont(800, 34); ctx.fillText(verdictWord(ev.verdict), W - 66, nameBase);
+      ctx.fillStyle = MUTED; setFont(600, 22); ctx.fillText(ev.margin < 0 ? (Math.abs(ev.margin) + '일 부족') : ('+' + ev.margin + '일 여유'), W - 66, nameBase + 30);
+      ctx.textAlign = 'left';
+    }
+    ctx.strokeStyle = LINE; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(64, rowsTop + evals.length * rowH); ctx.lineTo(W - 64, rowsTop + evals.length * rowH); ctx.stroke();
+
+    // 탈락한 최고 AI 추천 / 가장 점수 손실이 적은 대안
+    var boxTop = 954;
+    ctx.fillStyle = RED_SOFT; ctx.fillRect(64, boxTop, W - 128, 96); ctx.strokeStyle = RED_INK; ctx.lineWidth = 2; ctx.strokeRect(64, boxTop, W - 128, 96);
+    ctx.fillStyle = RED_INK; setFont(600, 22); ctx.fillText('탈락한 최고 AI 추천', 86, boxTop + 32);
+    var failTxt = receiptFailLine(d);
+    ctx.fillStyle = INK; fitFont(failTxt, 800, 36, W - 128 - 44, 20); ctx.fillText(failTxt, 86, boxTop + 76);
+
+    var alt = receiptAltLine(d);
+    ctx.fillStyle = GREEN_SOFT; ctx.fillRect(64, boxTop + 108, W - 128, 104); ctx.strokeStyle = GREEN; ctx.lineWidth = 2; ctx.strokeRect(64, boxTop + 108, W - 128, 104);
+    ctx.fillStyle = GREEN; setFont(600, 22); ctx.fillText('가장 점수 손실이 적은 대안', 86, boxTop + 140);
+    ctx.fillStyle = INK; fitFont(alt.main, 800, 34, W - 128 - 44, 18); ctx.fillText(alt.main, 86, boxTop + 178);
+    ctx.fillStyle = GREEN; setFont(600, 20); ctx.fillText(alt.sub, 86, boxTop + 204);
+
+    // 기준일 · 측정 주 · 출처
+    var srcLine = receiptSourceLine(d);
+    ctx.fillStyle = INK2; fitFont('기준일 ' + TODAY + ' · 출국 ' + d.dep + ' · ' + d.nights + '박 ' + (d.nights + 1) + '일 · 여권 ' + d.exp + ' 만료', 600, 22, W - 128, 14);
+    ctx.fillText('기준일 ' + TODAY + ' · 출국 ' + d.dep + ' · ' + d.nights + '박 ' + (d.nights + 1) + '일 · 여권 ' + d.exp + ' 만료', 64, 1180);
+    ctx.fillStyle = INK; fitFont(srcLine, 600, 22, W - 128, 14); ctx.fillText(srcLine, 64, 1208);
+    ctx.fillStyle = MUTED; setFont(400, 16);
+    ctx.fillText('passport-check-genrank.pages.dev · 참고용 — 최종 입국 허가는 항공사·현지 출입국 심사관이 결정', 64, 1234);
+
+    // 하단 잉크 밴드
+    ctx.fillStyle = INK; ctx.fillRect(34, 1256, W - 68, 60);
+    ctx.fillStyle = PAPER; setFont(600, 22); ctx.fillText('여권검산 · 여권 생존 탑승권', 66, 1294);
+    ctx.textAlign = 'right'; setFont(600, 20, true); ctx.fillStyle = '#C9D3DC'; ctx.fillText('출처: GenRank.com', W - 66, 1293); ctx.textAlign = 'left';
+  }
+  function drawReceipt(res) {
+    var cv = $('#receiptCanvas');
+    if (!cv) return;
+    var d = receiptData(res);
+    state.lastReceipt = d;
+    renderReceiptCanvas(cv, d);
+    if (doc.fonts && doc.fonts.load) {
+      try {
+        var p = doc.fonts.load('800 40px Pretendard', '여권검산');
+        if (p && p.then) p.then(function () { if ($('#receiptCanvas') === cv) renderReceiptCanvas(cv, d); }, function () {});
+      } catch (e) {}
+    }
+  }
+
+  /* ========================================================================
+   * v4: GenRank × 여권 규정 교차 발견 (#crossInsights · #cliffTimeline)
+   * ======================================================================== */
+  var i18nApi = {
+    en: { state: 'idle', rankings: [], byKo: {}, weekStart: null, total: null, generatedLabel: '', error: '' },
+    ja: { state: 'idle', rankings: [], byKo: {}, weekStart: null, total: null, generatedLabel: '', error: '' }
+  };
+  function i18nMeta(lang) { return (DATA.i18n && DATA.i18n.indices && DATA.i18n.indices[lang]) || null; }
+  function i18nSource(lang) {
+    var live = i18nApi[lang], snap = i18nMeta(lang);
+    if (live && live.state === 'live' && live.rankings.length) {
+      return { lang: lang, state: 'live', label: snap ? snap.label : (lang === 'en' ? '영어(북미) 지수' : '일본어 지수'), cadence: '월간',
+        week: (live.weekStart || '') + ' 에디션', weekStart: live.weekStart, total: live.total, generatedLabel: live.generatedLabel, rankings: live.rankings };
+    }
+    if (snap) {
+      return { lang: lang, state: 'snapshot', label: snap.label, cadence: snap.cadence, week: snap.weekStart + ' 에디션',
+        weekStart: snap.weekStart, total: snap.total, checkedAtKst: snap.checkedAtKst, rankings: snap.rankings };
+    }
+    return null;
+  }
+  function fetchI18n() {
+    var base = String(CONFIG.proxyBase || '').trim();
+    if (!base || !DATA.i18n) return;
+    ['en', 'ja'].forEach(function (lang) {
+      var url = base.replace(/\/$/, '') + '/categories/' + DATA.meta.categoryKey + '/rankings?language=' + lang + '&limit=50';
+      var ctrl = null, timer = null;
+      try { ctrl = new AbortController(); timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000); } catch (e) {}
+      fetch(url, { signal: ctrl ? ctrl.signal : undefined, headers: { Accept: 'application/json' }, cache: 'no-store' })
+        .then(function (r) { return r.text().then(function (t) { var b = null; try { b = JSON.parse(t); } catch (e) {} if (!r.ok || !b) throw new Error('HTTP ' + r.status); return b; }); })
+        .then(function (json) {
+          var list = json && Array.isArray(json.rankings) ? json.rankings : [];
+          var map = (DATA.i18n.nameMap && DATA.i18n.nameMap[lang]) || {};
+          var clean = [], byKo = {}, known = 0;
+          list.forEach(function (x) {
+            if (!x || typeof x.name !== 'string') return;
+            var rank = typeof x.rank === 'number' ? x.rank : null;
+            var score = typeof x.score === 'number' ? x.score : null;
+            if (rank == null || score == null) return;
+            var ko = map[x.name] || null;
+            var e = { rank: rank, name: x.name, score: score, ko: ko };
+            clean.push(e);
+            if (ko && DATA.countries[ko]) { byKo[ko] = e; known++; }
+          });
+          if (!clean.length || !known) {
+            i18nApi[lang].state = 'empty';
+            i18nApi[lang].error = clean.length ? '한국어 규정 대조 가능한 나라 없음' : '빈 응답';
+          } else {
+            i18nApi[lang].state = 'live'; i18nApi[lang].error = '';
+            i18nApi[lang].rankings = clean; i18nApi[lang].byKo = byKo;
+            var ws = toISO(json.week_start) || (json.meta && toISO(json.meta.week_start)) || null;
+            if (!ws && json.week_start) ws = String(json.week_start).slice(0, 10);
+            i18nApi[lang].weekStart = ws;
+            i18nApi[lang].total = typeof json.total === 'number' ? json.total : clean.length;
+            i18nApi[lang].generatedLabel = formatKstDateTime((json.meta && (json.meta.generated_at || json.meta.generatedAt)) || json.generated_at || new Date().toISOString());
+          }
+          try { renderCrossInsights(); } catch (e) {}
+        }, function () {
+          i18nApi[lang].state = 'error'; i18nApi[lang].error = '연결 실패'; try { renderCrossInsights(); } catch (e) {}
+        })
+        .then(function () { if (timer) clearTimeout(timer); });
+    });
+  }
+  function ruleMonths(name) {
+    var c = DATA.countries[name];
+    if (!c) return null;
+    return c.ruleType === 'no_fixed' ? 0 : c.months;
+  }
+  function crossUniverse() {
+    var out = [];
+    rankedUniverse().forEach(function (r) {
+      var c = DATA.countries[r.name];
+      if (!c) return;
+      out.push({ name: r.name, rank: r.rank, score: Number(r.score), months: c.ruleType === 'no_fixed' ? 0 : c.months, url: c.entityUrl, ruleLabel: c.ruleLabel });
+    });
+    return out;
+  }
+  function blindSpotData() {
+    var known = crossUniverse();
+    function tier(id, rows) {
+      var total = 0, s6 = 0, s03 = 0, six = [], low = [];
+      rows.forEach(function (x) { total += x.score; if (x.months >= 6) { six.push(x); s6 += x.score; } if (x.months <= 3) { low.push(x); s03 += x.score; } });
+      var p6 = total ? s6 / total * 100 : 0, p03 = total ? s03 / total * 100 : 0;
+      return { id: id, rows: rows.length, total: total, sixCount: six.length, sixScore: s6, lowCount: low.length, lowScore: s03,
+        p6: p6, p03: p03, index: p6 - p03, ratio: p03 ? p6 / p03 : null,
+        sixNames: six.map(function (x) { return x.name; }), lowNames: low.map(function (x) { return x.name; }) };
+    }
+    var top10 = known.filter(function (x) { return x.rank <= 10; }).slice(0, 10);
+    var top50 = known.filter(function (x) { return x.rank <= 50; });
+    return [tier('top10', top10), tier('top50', top50)];
+  }
+  function altPairsData(limit) {
+    var known = crossUniverse().filter(function (x) { return x.rank <= 50; });
+    var pairs = [];
+    known.forEach(function (s) {
+      if (s.months < 3) return;
+      var cands = known.filter(function (a) { return a.name !== s.name && a.months <= s.months - 3; });
+      if (!cands.length) return;
+      var best = null;
+      cands.forEach(function (a) {
+        var d = Math.abs(s.score - a.score);
+        if (!best || d < best.d || (d === best.d && a.rank < best.alt.rank)) best = { alt: a, d: d };
+      });
+      pairs.push({ strict: s, alt: best.alt, diff: s.score - best.alt.score, absDiff: best.d, monthDrop: s.months - best.alt.months });
+    });
+    pairs.sort(function (a, b) { return a.absDiff - b.absDiff || (a.strict.rank - b.strict.rank); });
+    return pairs.slice(0, limit || 3);
+  }
+  function cliffLabel(months) { return months >= 6 ? '6개월 절벽' : months >= 3 ? '3개월 절벽' : months >= 1 ? '1개월 절벽' : '0개월(일본) 절벽'; }
+  function cliffData(exp) {
+    var top = crossUniverse().filter(function (x) { return x.rank <= 10; }).slice(0, 10);
+    var total = 0; top.forEach(function (x) { total += x.score; });
+    var refDep = addDays(TODAY, 30);
+    var order = [], byDate = {};
+    top.forEach(function (x) {
+      var ev = evaluateCountry(x.name, refDep, 3, exp, false);
+      var g = byDate[ev.lastEntry];
+      if (!g) { g = byDate[ev.lastEntry] = { date: ev.lastEntry, months: 0, items: [], score: 0 }; order.push(g); }
+      g.items.push(x.name); g.score += x.score; g.months = Math.max(g.months, x.months);
+    });
+    order.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    var running = total, cliffs = [];
+    order.forEach(function (g) {
+      var before = total ? running / total * 100 : 0;
+      running -= g.score;
+      var after = total ? running / total * 100 : 0;
+      cliffs.push({ date: g.date, months: g.months, items: g.items, score: g.score, dropShare: total ? g.score / total * 100 : 0,
+        before: before, after: after, dday: diffDays(g.date, TODAY), past: g.date < TODAY, label: cliffLabel(g.months) });
+    });
+    var start = 0;
+    top.forEach(function (x) { if (evaluateCountry(x.name, TODAY, 3, exp, false).verdict !== 'fail') start += x.score; });
+    return { exp: exp, today: TODAY, total: total, startShare: total ? start / total * 100 : 0, cliffs: cliffs };
+  }
+  function cliffSVG(cl) {
+    var VW = 600, VH = 200, L = 36, R = 12, T = 28, B = 34;
+    var pw = VW - L - R, ph = VH - T - B;
+    var t0 = parseISO(TODAY).getTime(), t1 = parseISO(cl.exp).getTime();
+    var span = Math.max(1, Math.round((t1 - t0) / 86400000));
+    function xOf(d) { var days = Math.round((parseISO(d).getTime() - t0) / 86400000); var f = Math.max(0, Math.min(1, days / span)); return L + f * pw; }
+    function yOf(p) { return T + (1 - Math.max(0, Math.min(100, p)) / 100) * ph; }
+    var mono = 'ui-monospace,Menlo,Consolas,monospace';
+    var parts = [];
+    parts.push('<svg class="cliff-svg" viewBox="0 0 ' + VW + ' ' + VH + '" role="img" aria-label="여권 만료(' + esc(cl.exp) + ')까지 AI 추천 점수 비중이 절벽마다 떨어지는 단계형 차트">');
+    [0, 50, 100].forEach(function (p) {
+      parts.push('<line x1="' + L + '" y1="' + yOf(p).toFixed(1) + '" x2="' + (VW - R) + '" y2="' + yOf(p).toFixed(1) + '" stroke="#D7CDBA" stroke-width="1"' + (p === 0 ? '' : ' stroke-dasharray="3 3"') + '/>');
+      parts.push('<text x="' + (L - 4) + '" y="' + (yOf(p) + 3).toFixed(1) + '" text-anchor="end" font-family="' + mono + '" font-size="9" fill="#66717C">' + p + '%</text>');
+    });
+    var cur = cl.startShare, x = xOf(TODAY);
+    var d = 'M' + x.toFixed(1) + ' ' + yOf(cur).toFixed(1);
+    var area = d + ' L' + x.toFixed(1) + ' ' + yOf(0).toFixed(1);
+    var future = cl.cliffs.filter(function (c) { return c.date >= TODAY; });
+    future.forEach(function (c) {
+      var nx = xOf(addDays(c.date, 1));
+      d += ' L' + nx.toFixed(1) + ' ' + yOf(cur).toFixed(1) + ' L' + nx.toFixed(1) + ' ' + yOf(c.after).toFixed(1);
+      area += ' L' + nx.toFixed(1) + ' ' + yOf(cur).toFixed(1) + ' L' + nx.toFixed(1) + ' ' + yOf(c.after).toFixed(1);
+      cur = c.after;
+    });
+    var ex = xOf(cl.exp);
+    d += ' L' + ex.toFixed(1) + ' ' + yOf(cur).toFixed(1);
+    area += ' L' + ex.toFixed(1) + ' ' + yOf(cur).toFixed(1) + ' L' + ex.toFixed(1) + ' ' + yOf(0).toFixed(1) + ' Z';
+    parts.push('<path d="' + area + '" fill="#E9E1D0"/>');
+    parts.push('<path class="cliff-step" d="' + d + '" fill="none" stroke="#14212D" stroke-width="2.5" stroke-linejoin="round"/>');
+    parts.push('<circle cx="' + x.toFixed(1) + '" cy="' + yOf(cl.startShare).toFixed(1) + '" r="4" fill="#14212D"/>');
+    future.forEach(function (c, i) {
+      var nx = xOf(addDays(c.date, 1));
+      parts.push('<line x1="' + nx.toFixed(1) + '" y1="' + T + '" x2="' + nx.toFixed(1) + '" y2="' + (VH - B) + '" stroke="#B3382C" stroke-width="1.2" stroke-dasharray="3 3"/>');
+      var lx = Math.min(VW - R - 26, Math.max(L + 22, nx));
+      parts.push('<text x="' + lx.toFixed(1) + '" y="' + (12 + (i % 2) * 11) + '" text-anchor="middle" font-family="' + mono + '" font-size="10" font-weight="700" fill="#B3382C">−' + c.dropShare.toFixed(1) + '%</text>');
+      parts.push('<text x="' + lx.toFixed(1) + '" y="' + (VH - B + 13) + '" text-anchor="middle" font-family="' + mono + '" font-size="9" fill="#14212D">' + esc(c.date.slice(5)) + '</text>');
+      parts.push('<text x="' + lx.toFixed(1) + '" y="' + (VH - B + 24) + '" text-anchor="middle" font-family="' + mono + '" font-size="8.5" fill="#66717C">' + (c.dday >= 0 ? 'D-' + c.dday : '지남') + '</text>');
+    });
+    var firstLx = future.length ? Math.min(VW - R - 26, Math.max(L + 22, xOf(addDays(future[0].date, 1)))) : null;
+    var lastLx = future.length ? Math.min(VW - R - 26, Math.max(L + 22, xOf(addDays(future[future.length - 1].date, 1)))) : null;
+    if (firstLx == null || firstLx > L + 34) parts.push('<text x="' + L + '" y="' + (VH - B + 24) + '" font-family="' + mono + '" font-size="8.5" fill="#66717C">오늘</text>');
+    if (lastLx == null || (VW - R) - lastLx > 60) parts.push('<text x="' + (VW - R) + '" y="' + (VH - B + 24) + '" text-anchor="end" font-family="' + mono + '" font-size="8.5" fill="#66717C">' + esc(cl.exp.slice(5)) + ' 만료</text>');
+    parts.push('</svg>');
+    return parts.join('');
+  }
+  function i18nCompareData(exp) {
+    var refDep = addDays(TODAY, 30), nights = 3;
+    function col(lang, label, cadence, week, stateName, rows) {
+      var out = [], known = 0, alive = 0;
+      rows.forEach(function (r) {
+        var ko = r.ko || null;
+        var months = ko ? ruleMonths(ko) : null;
+        var verdict = null;
+        if (months != null) { verdict = evaluateCountry(ko, refDep, nights, exp, false).verdict; known++; if (verdict !== 'fail') alive++; }
+        out.push({ rank: r.rank, name: r.name, ko: ko, score: Number(r.score), months: months, verdict: verdict });
+      });
+      return { lang: lang, label: label, cadence: cadence, week: week, state: stateName, rows: out, known: known, alive: alive, survival: known ? alive / known * 100 : 0 };
+    }
+    var koRows = rankedUniverse(10).map(function (r) {
+      return { rank: r.rank, name: r.name, ko: DATA.countries[r.name] ? r.name : null, score: Number(r.score) };
+    }).slice(0, 10);
+    var cols = {};
+    cols.ko = col('ko', '한국어 지수', '주간', curWeek() + '주', isLive() ? 'live' : 'snapshot', koRows);
+    ['en', 'ja'].forEach(function (lang) {
+      var s = i18nSource(lang);
+      if (!s) return;
+      cols[lang] = col(lang, s.label, s.cadence, s.week, s.state, s.rankings.slice(0, 10));
+    });
+    var enAll = i18nSource('en'), jaAll = i18nSource('ja');
+    function rankIn(src, ko) {
+      if (!src) return null;
+      for (var i = 0; i < src.rankings.length; i++) if (src.rankings[i].ko === ko) return src.rankings[i].rank;
+      return null;
+    }
+    var gaps = [];
+    Object.keys(DATA.countries).forEach(function (name) {
+      var ri = rankInfo(name);
+      var ko = ri.rank, en = rankIn(enAll, name), ja = rankIn(jaAll, name);
+      var present = [ko, en, ja].filter(function (v) { return v != null; });
+      if (present.length < 2) return;
+      gaps.push({ name: name, ko: ko, en: en, ja: ja, gap: Math.max.apply(null, present) - Math.min.apply(null, present) });
+    });
+    gaps.sort(function (a, b) { return b.gap - a.gap || ((a.ko || 999) - (b.ko || 999)); });
+    var topNames = {}, exclusive = {};
+    Object.keys(cols).forEach(function (l) { topNames[l] = cols[l].rows.map(function (r) { return r.ko || r.name; }); });
+    Object.keys(cols).forEach(function (l) {
+      var others = [];
+      Object.keys(cols).forEach(function (l2) { if (l2 !== l) others = others.concat(topNames[l2]); });
+      exclusive[l] = topNames[l].filter(function (x) { return others.indexOf(x) < 0; });
+    });
+    return { cols: cols, gap: gaps[0] || null, gaps: gaps, exclusive: exclusive };
+  }
+  function crossHTML(exp) {
+    var cat = DATA.meta.categoryUrl;
+    var tiers = blindSpotData(), t10 = tiers[0];
+    var ratioTxt = t10.ratio ? ' · ' + t10.ratio.toFixed(2) + '배' : '';
+    var bsRows = tiers.map(function (t) {
+      var cap = t.id === 'top10' ? '상위 10곳 · 규정 대조 ' + t.rows + '곳' : '상위 50곳 안 규정 대조 ' + t.rows + '개국';
+      return '<div class="bs-row" data-tier="' + t.id + '">' +
+        '<div class="bs-head"><span class="bs-tier">' + esc(cap) + '</span><span class="bs-cap">총점 ' + fmt1(t.total) + '점 · 착시율 +' + t.index.toFixed(1) + '%p</span></div>' +
+        '<div class="bs-bar" role="img" aria-label="6개월 규정 ' + t.sixCount + '곳 점수 비중 ' + t.p6.toFixed(1) + '%, 0~3개월 ' + t.lowCount + '곳 ' + t.p03.toFixed(1) + '%">' +
+          '<span class="bs-six" style="width:' + t.p6.toFixed(1) + '%"><b>6개월 규정 ' + t.sixCount + '곳</b><i>' + t.p6.toFixed(1) + '% · ' + fmt1(t.sixScore) + '점</i></span>' +
+          '<span class="bs-low" style="width:' + t.p03.toFixed(1) + '%"><b>0~3개월 ' + t.lowCount + '곳</b><i>' + t.p03.toFixed(1) + '% · ' + fmt1(t.lowScore) + '점</i></span>' +
+        '</div></div>';
+    }).join('');
+    var blind = '<article class="ci-card ci-blind" id="blindSpot" data-insight="blind-spot">' +
+      '<p class="ci-kicker"><span class="ic-num">01</span> AI 추천 착시율 · BLIND-SPOT INDEX</p>' +
+      '<h3 class="ci-title">AI가 꼽은 상위 ' + t10.rows + '곳 중 6개월 규정 ' + t10.sixCount + '곳이 AI 점수의 <mark>' + t10.p6.toFixed(1) + '%</mark>를 쥐고, 0~3개월 규정 ' + t10.lowCount + '곳은 ' + t10.p03.toFixed(1) + '%뿐입니다 — 착시율 <b>+' + t10.index.toFixed(1) + '%p</b>' + ratioTxt + '</h3>' +
+      '<div class="bs-rows">' + bsRows + '</div>' +
+      '<p class="ci-note">착시율(Blind-Spot Index) = 6개월 규정 나라의 AI 점수 비중 − 0~3개월 규정 나라의 점수 비중. 외교부 안내만으로는 알 수 없는, GenRank.com 점수 가중치로 계산한 비중입니다. <a href="' + esc(cat) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>';
+
+    var pairs = altPairsData(3);
+    var apItems = pairs.map(function (p, i) {
+      var s = p.strict, a = p.alt;
+      var diffTxt = p.diff < 0 ? '점수 +' + Math.abs(p.diff).toFixed(1) + '점 (대안이 높음)' : (p.diff > 0 ? '점수 −' + p.diff.toFixed(1) + '점 (대안이 낮음)' : '점수 동일');
+      return '<li class="ap-item" data-strict="' + esc(s.name) + '" data-alt="' + esc(a.name) + '"><span class="ap-rank">' + (i + 1) + '</span><div class="ap-main">' +
+        '<p class="ap-pair"><a href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(s.name) + '</a> <small>#' + s.rank + ' · ' + fmt1(s.score) + '점 · ' + esc(s.ruleLabel) + '</small> <span class="ap-arrow" aria-hidden="true">→</span> <a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a> <small>#' + a.rank + ' · ' + fmt1(a.score) + '점 · ' + esc(a.ruleLabel) + '</small></p>' +
+        '<p class="ap-delta"><b>문턱 −' + p.monthDrop + '개월</b> · ' + diffTxt + ' · 점수 차 ' + p.absDiff.toFixed(1) + '점</p></div></li>';
+    }).join('');
+    var altpairs = '<article class="ci-card ci-pairs" id="altPairs" data-insight="alt-pairs">' +
+      '<p class="ci-kicker"><span class="ic-num">02</span> 점수 손실 최소 대안 쌍 · AI 효율 역전 TOP 3</p>' +
+      '<ol class="ap-list">' + apItems + '</ol>' +
+      '<p class="ci-note">AI 상위 50위 안 규정 대조 12개국에서, 여권 문턱이 3개월 이상 낮은 대안을 ‘점수 차이가 가장 작은 순’으로 고른 쌍입니다. <a href="' + esc(cat) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>';
+
+    var cl = cliffData(exp);
+    var clItems = cl.cliffs.map(function (c) {
+      var dd = c.dday >= 0 ? 'D-' + c.dday : '이미 지남(D+' + Math.abs(c.dday) + ')';
+      return '<li class="cl-item" data-cliff="' + c.months + '" data-date="' + c.date + '">' +
+        '<span class="cl-date">' + c.date + '</span><span class="cl-dday">' + esc(dd) + '</span><b>' + esc(c.label) + '</b>' +
+        '<span class="cl-drop">' + esc(c.items.slice(0, 4).join('·')) + (c.items.length > 4 ? ' 외' : '') + ' 탈락 — AI 점수 −' + c.dropShare.toFixed(1) + '%</span>' +
+        '<em>남는 비중 ' + c.after.toFixed(1) + '%</em></li>';
+    }).join('');
+    var cliff = '<article class="ci-card ci-cliff" id="cliffCard" data-insight="cliff-timeline">' +
+      '<p class="ci-kicker"><span class="ic-num">03</span> 내 여권 골든타임 절벽 타임라인</p>' +
+      '<h3 class="ci-title">여권 ' + esc(exp) + ' 만료 기준 — 오늘(' + TODAY + ') 출국 기준 갈 수 있는 AI 추천 점수 비중은 <mark>' + cl.startShare.toFixed(1) + '%</mark>, 절벽마다 이렇게 떨어집니다</h3>' +
+      '<div id="cliffTimeline" class="cliff-timeline">' + cliffSVG(cl) + '<ol class="cl-list">' + clItems + '</ol></div>' +
+      '<p class="ci-note">출국일을 오늘부터 여권 만료일까지 하루씩 옮기며 3박 4일 기준으로 계산했습니다. x축 = 출국일, y축 = GenRank.com 상위 10곳 총점 중 그날 출국해 갈 수 있는 나라의 점수 비중. <a href="' + esc(cat) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>';
+
+    var i18 = i18nCompareData(exp);
+    var colsHtml = ['ko', 'en', 'ja'].map(function (lang) {
+      var c = i18.cols[lang];
+      if (!c) return '';
+      var rows = c.rows.map(function (r) {
+        var nm = r.ko && lang !== 'ko' ? esc(r.name) + ' <small>' + esc(r.ko) + '</small>' : esc(r.ko || r.name);
+        var rule = '', verdict = '';
+        if (r.months == null) rule = '<span class="ii-rule ii-none">규정 미수록</span>';
+        else {
+          var rc = r.months === 0 ? 'r0' : (r.months >= 6 ? 'r6' : 'r1');
+          rule = '<span class="ii-rule ' + rc + '">' + r.months + '개월</span>';
+          verdict = '<span class="ii-verdict v-' + r.verdict + '">' + verdictWord(r.verdict) + '</span>';
+        }
+        return '<li><span class="ii-rank">' + r.rank + '</span><span class="ii-name">' + nm + '</span>' + rule + verdict + '<span class="ii-score">' + Number(r.score).toFixed(1) + '</span></li>';
+      }).join('');
+      var srcTag = c.state === 'live' ? '실시간 API' : '스냅샷';
+      return '<div class="i18n-col" data-lang="' + lang + '" data-state="' + c.state + '">' +
+        '<div class="i18n-head"><b>' + esc(c.label) + '</b><small>' + esc(c.cadence) + ' · ' + esc(c.week) + ' · ' + srcTag + '</small></div>' +
+        '<ol class="i18n-list">' + rows + '</ol>' +
+        '<p class="i18n-surv">내 여권 생존율 <b>' + c.survival.toFixed(1) + '%</b> <small>규정 대조 ' + c.known + '곳 중 가능 ' + c.alive + '곳</small></p></div>';
+    }).join('');
+    var g = i18.gap, gapTxt = '';
+    if (g) {
+      var parts = [(g.ko ? '한국어 ' + g.ko + '위' : '한국어 미수록'), (g.en ? '영어(북미) ' + g.en + '위' : '영어(북미) 미수록'), (g.ja ? '일본어 ' + g.ja + '위' : '일본어 미수록')];
+      gapTxt = '최대 온도차는 <mark>' + esc(g.name) + '</mark> — ' + parts.join(' · ') + ' (' + g.gap + '계단)';
+    }
+    var exclTxt = [['ko', '한국어'], ['en', '영어(북미)'], ['ja', '일본어']].map(function (x) { return x[1] + ' TOP 10에만: ' + ((i18.exclusive[x[0]] || []).slice(0, 5).join(', ') || '없음'); }).join(' · ');
+    var i18nHtml = '<article class="ci-card ci-i18n" id="i18nCard" data-insight="i18n-gap">' +
+      '<p class="ci-kicker"><span class="ic-num">04</span> 한국어 AI vs 영어(북미) AI vs 일본어 AI — TOP 10 온도차 × 내 여권 생존율</p>' +
+      '<h3 class="ci-title">같은 ‘국가’ 카테고리인데 지수 언어가 바뀌면 순위가 뒤집힙니다 — ' + gapTxt + '</h3>' +
+      '<div class="i18n-grid">' + colsHtml + '</div>' +
+      '<p class="ci-note">' + esc(exclTxt) + '. 언어별 GenRank.com 지수는 같은 카테고리(categories/places-travel-countries)를 서로 다른 AI 답변 모집단으로 따로 측정합니다 — 실시간 API language=ko·en·ja 응답 기준(응답이 없으면 2026-12-27 09:39 KST 실측 스냅샷). <a href="' + esc(cat) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>';
+
+    return blind + altpairs + cliff + i18nHtml;
+  }
+  function renderCrossInsights() {
+    var root = $('#crossInsights');
+    if (!root) return;
+    var exp = lossExpValue();
+    root.innerHTML = crossHTML(exp);
+    var st = $('#crossStatus');
+    if (st) {
+      var en = i18nSource('en'), ja = i18nSource('ja');
+      var i18nLive = (en && en.state === 'live') || (ja && ja.state === 'live');
+      var head;
+      if (isLive()) head = '<span class="api-tag">실시간 API 응답</span> GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준 — 언어별 지수(en·ja)는 ' + (i18nLive ? '실시간 응답' : '실측 스냅샷') + ' 기준으로 계산했습니다.';
+      else if (api.state === 'error') head = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'empty') head = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'loading') head = '<span class="api-tag is-snapshot">불러오는 중</span> 실시간 API 응답을 기다리는 동안 저장 스냅샷 기준으로 표시합니다.';
+      else head = '<span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com ' + esc(DATA.meta.editionWeek) + '주(' + esc(DATA.meta.fetchedAt) + ' 확인) 기준입니다.';
+      st.innerHTML = head;
     }
   }
 
@@ -1497,6 +2117,26 @@
       setCopyStatus(name + ' 재발급 알림 .ics를 내려받았어요.');
       return;
     }
+    if (t.id === 'receiptPngBtn') {
+      var cv = $('#receiptCanvas');
+      if (!cv) return;
+      var done = function (blob) {
+        if (!blob) { setReceiptStatus('PNG 생성에 실패했어요 — 새로고침 후 다시 시도해 주세요.'); return; }
+        var url = URL.createObjectURL(blob);
+        var a = doc.createElement('a'); a.href = url; a.download = '여권검산_탑승권_' + res.input.dep + '.png'; a.style.display = 'none';
+        doc.body.appendChild(a); a.click();
+        setTimeout(function () { try { a.remove(); URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+        setReceiptStatus('여권 생존 탑승권 PNG(1080×1350)를 내려받았어요.');
+      };
+      if (cv.toBlob) cv.toBlob(done, 'image/png'); else done(null);
+      return;
+    }
+    if (t.id === 'receiptShareBtn') {
+      copyText(location.href).then(function (ok) {
+        setReceiptStatus(ok ? '공유 링크를 복사했어요. 이 주소를 열면 같은 조건으로 바로 검산됩니다.' : '복사가 막혔어요 — 주소창의 링크를 복사해 주세요.');
+      });
+      return;
+    }
     if (t.hasAttribute('data-jump-country')) {
       jumpToCountry(t.getAttribute('data-jump-country'));
       return;
@@ -1658,6 +2298,7 @@
         state.lossExp = v;
         var box = $('#lossResult');
         if (box) box.innerHTML = lossResultHTML(v);
+        try { renderCrossInsights(); } catch (e2) {}
       });
       pdx.addEventListener('click', function (e) {
         var b = e.target.closest ? e.target.closest('[data-loss-quick]') : null;
@@ -1667,6 +2308,7 @@
         state.lossExp = v;
         var inp = $('#lossExp'); if (inp) inp.value = v;
         var box = $('#lossResult'); if (box) box.innerHTML = lossResultHTML(v);
+        try { renderCrossInsights(); } catch (e2) {}
       });
     }
     var resizeTimer = null;
@@ -1769,6 +2411,10 @@
     paradox: paradoxData,
     loss: lossData,
     lossExpValue: lossExpValue,
-    fetchLive: fetchLiveApi
+    fetchLive: fetchLiveApi,
+    cross: function (exp) { var e = exp || lossExpValue(); return { exp: e, blind: blindSpotData(), pairs: altPairsData(3), cliff: cliffData(e), i18n: i18nCompareData(e) }; },
+    receipt: function (r) { return receiptData(r || state.lastResult); },
+    receiptCanvas: function () { return $('#receiptCanvas'); },
+    i18n: function () { return { en: i18nSource('en'), ja: i18nSource('ja'), api: i18nApi }; }
   };
 })();
