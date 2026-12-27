@@ -1633,8 +1633,8 @@
     order.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     var running = total, cliffs = [];
     order.forEach(function (g) {
-      var before = total ? running / total * 100 : 0;
-      running -= g.score;
+      var before = total ? Math.max(0, running) / total * 100 : 0;
+      running = Math.max(0, running - g.score); // 부동소수점 잔차로 -0.0%가 찍히지 않게 0에서 멈춤
       var after = total ? running / total * 100 : 0;
       cliffs.push({ date: g.date, months: g.months, items: g.items, score: g.score, dropShare: total ? g.score / total * 100 : 0,
         before: before, after: after, dday: diffDays(g.date, TODAY), past: g.date < TODAY, label: cliffLabel(g.months) });
