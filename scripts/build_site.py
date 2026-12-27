@@ -17,10 +17,14 @@ import argparse
 import html
 import json
 import os
-from datetime import date, timedelta
+import sys
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
 SITE_URL = (os.environ.get("SITE_URL") or "").strip().rstrip("/")
 # Cloudflare Pages는 /foo.html 을 확장자 없는 /foo 로 308 리다이렉트한다.
 # --pretty-urls 를 켜면 canonical·og:url·JSON-LD url·sitemap도 확장자 없는 최종 주소를 쓴다.
@@ -34,6 +38,30 @@ METHODOLOGY = "v7.2"
 GENRANK_BASE = "https://www.genrank.com"
 CATEGORY_KEY = "places-travel-countries"
 CATEGORY_URL = f"{GENRANK_BASE}/ko-kr/c/{CATEGORY_KEY}"
+# v4: 골든타임 절벽 타임라인·탈락 점수 기본 만료일 = 빌드일 + 200일 (6개월 절벽이 아직 앞에 있도록)
+DEFAULT_EXP_DAYS = 200
+
+def kst_today() -> str:
+    """빌드 시점의 한국 시간 날짜(YYYY-MM-DD). 정적 HTML의 D-day 계산 기준."""
+    return datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+
+
+def build_i18n_data() -> dict:
+    """다국어(영어=북미 지수, 일본어 지수) 실측 스냅샷 → data.js용 dict."""
+    indices = {}
+    for lang, s in I18N_SNAPSHOT.items():
+        indices[lang] = {
+            "lang": lang, "label": s["label"], "cadence": s["cadence"],
+            "weekStart": s["weekStart"], "total": s["total"],
+            "generatedAt": s["generatedAt"], "checkedAtKst": s["checkedAtKst"],
+            "rankings": [{"rank": r, "name": n, "score": sc, "ko": ko} for (r, n, sc, ko) in s["rankings"]],
+        }
+    return {
+        "checkedAtKst": "2026-12-27 09:39",
+        "note": "GenRank.com API v2 rankings?language=en|ja 실측(HTTP 200, 2026-12-27 09:39 KST) 스냅샷 — 실시간 응답이 오면 그 값으로 다시 계산합니다.",
+        "indices": indices,
+        "nameMap": I18N_NAME_MAP,
+    }
 
 # ---------------------------------------------------------------------------
 # GenRank 스냅샷 (2026-12-25 공개 페이지에서 확인, 2026-52주 · 2026-12-20 에디션)
@@ -343,6 +371,108 @@ SAMPLES = [
 
 # ---------------------------------------------------------------------------
 # 날짜 계산 (앱 JS와 같은 규칙)
+# GenRank.com API v2 실측(2026-12-27 09:39 KST, HTTP 200) — `categories/places-travel-countries/rankings?language=en|ja&limit=50`
+# en = 북미 지수(월간, 2026-11-29 에디션), ja = 일본어 지수(월간, 2026-11-29 에디션). 튜플: (순위, 원어 이름, 점수, 한국어 이름 또는 None)
+I18N_SNAPSHOT = {
+    "en": {
+        "label": "영어(북미) 지수", "cadence": "월간",
+        "weekStart": "2026-11-29", "total": 83,
+        "generatedAt": "2026-12-27T00:39:51.260Z", "checkedAtKst": "2026-12-27 09:39",
+        "rankings": [
+            (1, "Japan", 409.86, "일본"),
+            (2, "Portugal", 317.21, None),
+            (3, "Italy", 299.65, "이탈리아"),
+            (4, "Thailand", 293.12, "태국"),
+            (5, "Spain", 290.36, "스페인"),
+            (6, "Mexico", 264.55, None),
+            (7, "Vietnam", 239.37, "베트남"),
+            (8, "Iceland", 219.63, None),
+            (9, "New Zealand", 206.34, None),
+            (10, "Costa Rica", 172.07, None),
+            (11, "Greece", 156.26, None),
+            (12, "India", 146.27, None),
+            (13, "Norway", 128.24, None),
+            (14, "Switzerland", 125.84, None),
+            (15, "Singapore", 121.56, "싱가포르"),
+            (16, "Canada", 118.01, None),
+            (17, "France", 115.74, None),
+            (18, "Ireland", 106.87, None),
+            (19, "Peru", 82.0, None),
+            (20, "Malaysia", 76.84, None),
+            (21, "Nepal", 71.4, None),
+            (22, "China", 71.04, None),
+            (23, "Finland", 70.71, None),
+            (24, "Cambodia", 70.31, None),
+            (25, "Panama", 69.65, None),
+            (26, "Laos", 69.29, "라오스"),
+            (27, "Australia (place)", 57.68, None),
+            (28, "Albania", 57.3, None),
+            (29, "Indonesia", 55.51, "인도네시아"),
+            (30, "Turkey", 52.28, None),
+            (31, "Bolivia", 51.98, None),
+            (32, "Austria", 51.56, None),
+            (33, "Denmark", 51.12, None),
+            (34, "Morocco", 48.26, None),
+            (35, "Slovenia", 48.0, None),
+            (36, "Guatemala (place)", 43.8, None),
+            (37, "Sweden", 42.56, None),
+            (38, "Egypt", 40.03, "이집트"),
+            (39, "Romania", 39.0, None),
+            (40, "Taiwan", 38.74, "대만"),
+            (41, "Bosnia and Herzegovina", 36.6, None),
+            (42, "South Africa", 36.06, None),
+            (43, "United States", 35.78, None),
+            (44, "Colombia", 35.68, None),
+            (45, "Georgia", 34.85, None),
+            (46, "Sri Lanka", 31.53, None),
+            (47, "Nicaragua", 31.42, None),
+            (48, "Netherlands", 31.41, None),
+            (49, "North Macedonia", 29.49, None),
+            (50, "Bulgaria", 29.12, None),
+        ],
+    },
+    "ja": {
+        "label": "일본어 지수", "cadence": "월간",
+        "weekStart": "2026-11-29", "total": 29,
+        "generatedAt": "2026-12-27T00:39:51.638Z", "checkedAtKst": "2026-12-27 09:39",
+        "rankings": [
+            (1, "台湾", 230.99, "대만"),
+            (2, "韓国", 185.2, None),
+            (3, "タイ", 145.07, "태국"),
+            (4, "ベトナム", 130.79, "베트남"),
+            (5, "シンガポール", 70.53, "싱가포르"),
+            (6, "マレーシア", 45.81, None),
+            (7, "イタリア", 44.83, "이탈리아"),
+            (8, "フランス", 39.93, None),
+            (9, "オーストラリア", 34.98, None),
+            (10, "スペイン", 30.91, "스페인"),
+            (11, "フィリピン", 27.12, "필리핀"),
+            (12, "ニュージーランド", 22.66, None),
+            (13, "アメリカ", 20.28, None),
+            (14, "Grab", 18.44, None),
+            (15, "ハンガリー", 13.5, None),
+            (16, "メキシコ", 13.21, None),
+            (17, "ジョージア（国）", 13.17, None),
+            (18, "アルバニア", 13.07, None),
+            (19, "カンボジア", 11.51, None),
+            (20, "インドネシア", 9.56, "인도네시아"),
+            (21, "ネパール", 8.93, None),
+            (22, "インド", 8.7, None),
+            (23, "スリランカ", 7.92, None),
+            (24, "グアテマラ", 7.81, None),
+            (25, "ボリビア", 7.62, None),
+            (26, "ポーランド", 7.46, None),
+            (27, "ルーマニア", 7.46, None),
+            (28, "トルコ", 7.32, None),
+            (29, "モンゴル", 7.26, None),
+        ],
+    },
+}
+I18N_NAME_MAP = {
+    "en": {"Japan": "일본", "Italy": "이탈리아", "Thailand": "태국", "Spain": "스페인", "Vietnam": "베트남", "Singapore": "싱가포르", "Laos": "라오스", "Indonesia": "인도네시아", "Egypt": "이집트", "Taiwan": "대만"},
+    "ja": {"台湾": "대만", "タイ": "태국", "ベトナム": "베트남", "シンガポール": "싱가포르", "イタリア": "이탈리아", "スペイン": "스페인", "フィリピン": "필리핀", "インドネシア": "인도네시아"},
+}
+
 # ---------------------------------------------------------------------------
 def parse_iso(s: str) -> date:
     y, m, d = map(int, s.split("-"))
@@ -457,6 +587,7 @@ def build_data_js() -> dict:
         "countries": {},
         "renewal": PASSPORT_RENEWAL,
         "samples": SAMPLES,
+        "i18n": build_i18n_data(),
         "checkedOn": FETCHED_AT,
     }
     for p in PURPOSES:
@@ -514,12 +645,14 @@ def page_public_url(page_path: str) -> str:
     return f"{SITE_URL}/{p}"
 
 
-def read_time_meta(title: str, desc: str, page_path: str, og_image_rel: str) -> str:
-    """페이지별 title/description/OG 메타."""
+def read_time_meta(title: str, desc: str, page_path: str, og_image_path: str, og_alt: str = "") -> str:
+    """페이지별 title/description/OG 메타 (v4: 페이지마다 고유한 1200×630 OG 이미지 — 사이트 루트 기준 경로)."""
     url = page_public_url(page_path)
-    og_img = f"{SITE_URL}/{og_image_rel.lstrip('/')}" if SITE_URL else og_image_rel
+    rel = og_image_path.lstrip("/")
+    og_img = f"{SITE_URL}/{rel}" if SITE_URL else rel
     canonical = f'<link rel="canonical" href="{esc(url)}">' if url else ""
     og_url = f'<meta property="og:url" content="{esc(url)}">' if url else ""
+    alt = og_alt or title
     return f"""  <title>{esc(title)}</title>
   <meta name="description" content="{esc(desc)}">
   {canonical}
@@ -529,11 +662,16 @@ def read_time_meta(title: str, desc: str, page_path: str, og_image_rel: str) -> 
   <meta property="og:title" content="{esc(title)}">
   <meta property="og:description" content="{esc(desc)}">
   <meta property="og:image" content="{esc(og_img)}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{esc(alt)}">
   {og_url}
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{esc(title)}">
   <meta name="twitter:description" content="{esc(desc)}">
-  <meta name="twitter:image" content="{esc(og_img)}">"""
+  <meta name="twitter:image" content="{esc(og_img)}">
+  <meta name="twitter:image:alt" content="{esc(alt)}">"""
 
 
 def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: str | None = None) -> str:
@@ -548,6 +686,7 @@ def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: st
     <nav class="nav" aria-label="주요 메뉴">
       <a href="{home}#checker">검산기</a>
       <a href="{home}#paradox">역설 리포트</a>
+      <a href="{home}#cross">교차 발견</a>
       <a href="{home}#recommend">질문별 추천</a>
       <a href="{home}#rules">나라별 규정</a>
       <a href="{home}#sources">출처</a>
@@ -568,6 +707,7 @@ def footer_html(prefix: str) -> str:
     <div class="footer-links">
       <a href="{prefix}index.html#checker">30초 검산기</a>
       <a href="{prefix}index.html#paradox">AI 추천 역설 리포트</a>
+      <a href="{prefix}index.html#cross">GenRank × 여권 교차 발견</a>
       <a href="{prefix}index.html#recommend">질문별 AI 추천</a>
       <a href="{prefix}index.html#rules">나라별 여권 규정</a>
       <a href="{prefix}index.html#sources">데이터 출처</a>
@@ -732,8 +872,8 @@ def _loss_result_static(data: dict, exp: str, dep: str) -> str:
 
 
 def _loss_card_static(data: dict) -> str:
-    dep = add_days(EDITION_DATE, 30)      # 2027-01-19
-    exp = add_days(EDITION_DATE, 122)     # 2027-04-21 (약 4개월 남음)
+    dep = add_days(kst_today(), 30)                     # 빌드일 + 30일
+    exp = add_days(kst_today(), DEFAULT_EXP_DAYS)       # 빌드일 + 200일
     return (
         '<div class="loss-card" id="lossCard">'
         '<div class="loss-head"><p class="loss-eyebrow">내 여권 기준 탈락 점수 — GenRank.com 국가 순위 상위 10곳</p>'
@@ -890,6 +1030,239 @@ def _paradox_static(data: dict) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# v4: GenRank × 여권 규정 교차 발견 — 정적 HTML(스냅샷 기준, JS가 실시간 API 값으로 다시 그린다)
+# ---------------------------------------------------------------------------
+def _cliff_label(months: int) -> str:
+    if months >= 6:
+        return "6개월 절벽"
+    if months >= 3:
+        return "3개월 절벽"
+    if months >= 1:
+        return "1개월 절벽"
+    return "0개월(일본) 절벽"
+
+
+def _cross_universe(data: dict) -> list[dict]:
+    known = []
+    for name, c in data["countries"].items():
+        known.append({"name": name, "rank": c["categoryRank"], "score": float(c["categoryScore"]),
+                      "months": 0 if c["ruleType"] == "no_fixed" else int(c["months"]),
+                      "url": c["entityUrl"], "ruleLabel": c["ruleLabel"]})
+    known.sort(key=lambda x: x["rank"])
+    return known
+
+
+def _cross_blind_tiers(data: dict) -> list[dict]:
+    known = _cross_universe(data)
+
+    def tier(tid: str, rows: list[dict]) -> dict:
+        total = sum(x["score"] for x in rows)
+        six = [x for x in rows if x["months"] >= 6]
+        low = [x for x in rows if x["months"] <= 3]
+        s6 = sum(x["score"] for x in six)
+        s03 = sum(x["score"] for x in low)
+        p6 = s6 / total * 100 if total else 0.0
+        p03 = s03 / total * 100 if total else 0.0
+        return {"id": tid, "rows": len(rows), "total": total, "sixCount": len(six), "sixScore": s6,
+                "lowCount": len(low), "lowScore": s03, "p6": p6, "p03": p03, "index": p6 - p03,
+                "ratio": (p6 / p03) if p03 else None,
+                "sixNames": [x["name"] for x in six], "lowNames": [x["name"] for x in low]}
+
+    top10 = [x for x in known if x["rank"] <= 10][:10]
+    top50 = [x for x in known if x["rank"] <= 50]
+    return [tier("top10", top10), tier("top50", top50)]
+
+
+def _cross_pairs(data: dict, limit: int = 3) -> list[dict]:
+    known = [x for x in _cross_universe(data) if x["rank"] <= 50]
+    pairs = []
+    for s in known:
+        if s["months"] < 3:
+            continue
+        cands = [a for a in known if a["name"] != s["name"] and a["months"] <= s["months"] - 3]
+        if not cands:
+            continue
+        best = min(cands, key=lambda a: (abs(s["score"] - a["score"]), a["rank"]))
+        pairs.append({"strict": s, "alt": best, "diff": s["score"] - best["score"],
+                      "absDiff": abs(s["score"] - best["score"]), "monthDrop": s["months"] - best["months"]})
+    pairs.sort(key=lambda p: (p["absDiff"], p["strict"]["rank"]))
+    return pairs[:limit]
+
+
+def _cross_cliff(data: dict, exp: str, today: str) -> dict:
+    top = [x for x in _cross_universe(data) if x["rank"] <= 10][:10]
+    total = sum(x["score"] for x in top)
+    ref_dep = add_days(today, 30)
+    groups: dict[str, dict] = {}
+    for x in top:
+        ev = evaluate_rule(x["name"], ref_dep, 3, exp, False)
+        g = groups.setdefault(ev["lastEntry"], {"date": ev["lastEntry"], "months": 0, "items": [], "score": 0.0})
+        g["items"].append(x["name"])
+        g["score"] += x["score"]
+        g["months"] = max(g["months"], x["months"])
+    running = total
+    cliffs = []
+    for g in sorted(groups.values(), key=lambda g: g["date"]):
+        before = running / total * 100 if total else 0.0
+        running -= g["score"]
+        after = running / total * 100 if total else 0.0
+        cliffs.append({"date": g["date"], "months": g["months"], "items": g["items"], "score": g["score"],
+                       "dropShare": g["score"] / total * 100 if total else 0.0, "before": before, "after": after,
+                       "dday": diff_days(g["date"], today), "past": g["date"] < today, "label": _cliff_label(g["months"])})
+    start = sum(x["score"] for x in top if evaluate_rule(x["name"], today, 3, exp, False)["verdict"] != "fail")
+    return {"exp": exp, "today": today, "total": total, "startShare": start / total * 100 if total else 0.0, "cliffs": cliffs}
+
+
+def _cross_i18n(data: dict, exp: str, today: str) -> dict:
+    ref_dep = add_days(today, 30)
+
+    def col(lang: str, label: str, cadence: str, week: str, rows: list) -> dict:
+        out_rows = []
+        for (rank, disp, score, ko) in rows:
+            c = data["countries"].get(ko) if ko else None
+            months = None
+            verdict = None
+            if c:
+                months = 0 if c["ruleType"] == "no_fixed" else int(c["months"])
+                verdict = evaluate_rule(ko, ref_dep, 3, exp, False)["verdict"]
+            out_rows.append({"rank": rank, "name": disp, "ko": ko, "score": score, "months": months, "verdict": verdict})
+        known = [r for r in out_rows if r["months"] is not None]
+        alive = [r for r in known if r["verdict"] != "fail"]
+        return {"lang": lang, "label": label, "cadence": cadence, "week": week, "rows": out_rows, "known": len(known),
+                "alive": len(alive), "survival": (len(alive) / len(known) * 100) if known else 0.0}
+
+    ko_rows = []
+    for it in data["categoryTop"][:10]:
+        ko_rows.append((it["rank"], it["name"], float(it["score"]), it["name"] if it["name"] in data["countries"] else None))
+    cols = {"ko": col("ko", "한국어 지수", "주간", data["meta"]["editionWeek"] + "주", ko_rows)}
+    for lang in ("en", "ja"):
+        s = I18N_SNAPSHOT[lang]
+        cols[lang] = col(lang, s["label"], s["cadence"], s["weekStart"] + " 에디션", s["rankings"][:10])
+
+    rank_tbl = {name: {"ko": c["categoryRank"], "en": None, "ja": None} for name, c in data["countries"].items()}
+    for lang in ("en", "ja"):
+        for (rank, disp, score, ko) in I18N_SNAPSHOT[lang]["rankings"]:
+            if ko and ko in rank_tbl:
+                rank_tbl[ko][lang] = rank
+    gaps = []
+    for name, r in rank_tbl.items():
+        present = [p for p in (r["ko"], r["en"], r["ja"]) if p]
+        if len(present) < 2:
+            continue
+        gaps.append({"name": name, "ko": r["ko"], "en": r["en"], "ja": r["ja"], "gap": max(present) - min(present)})
+    gaps.sort(key=lambda g: (-g["gap"], g["ko"]))
+    top_names = {lang: [(r["ko"] or r["name"]) for r in cols[lang]["rows"]] for lang in cols}
+    excl = {}
+    for lang in ("ko", "en", "ja"):
+        others = [n for l2 in cols if l2 != lang for n in top_names[l2]]
+        excl[lang] = [n for n in top_names[lang] if n not in others]
+    return {"cols": cols, "gap": gaps[0] if gaps else None, "gaps": gaps, "exclusive": excl}
+
+
+def _verdict_ko(v) -> str:
+    return {"pass": "가능", "caution": "주의", "fail": "불가"}.get(v, "—")
+
+
+def _cross_static(data: dict) -> str:
+    """#crossInsights 정적 HTML(스냅샷 값, 빌드일 기준). 페이지가 열리면 JS가 실시간 API 값으로 다시 그린다."""
+    today = kst_today()
+    exp = add_days(today, DEFAULT_EXP_DAYS)
+    tiers = _cross_blind_tiers(data)
+    t10 = tiers[0]
+    ratio_txt = f" · {t10['ratio']:.2f}배" if t10["ratio"] else ""
+    bs_rows = []
+    for t in tiers:
+        cap = (f"상위 10곳 · 규정 대조 {t['rows']}곳" if t["id"] == "top10" else f"상위 50곳 안 규정 대조 {t['rows']}개국")
+        bs_rows.append(
+            f'<div class="bs-row" data-tier="{t["id"]}">'
+            f'<div class="bs-head"><span class="bs-tier">{esc(cap)}</span><span class="bs-cap">총점 {_fmt1(t["total"])}점 · 착시율 +{t["index"]:.1f}%p</span></div>'
+            f'<div class="bs-bar" role="img" aria-label="6개월 규정 {t["sixCount"]}곳 점수 비중 {t["p6"]:.1f}%, 0~3개월 {t["lowCount"]}곳 {t["p03"]:.1f}%">'
+            f'<span class="bs-six" style="width:{t["p6"]:.1f}%"><b>6개월 규정 {t["sixCount"]}곳</b><i>{t["p6"]:.1f}% · {_fmt1(t["sixScore"])}점</i></span>'
+            f'<span class="bs-low" style="width:{t["p03"]:.1f}%"><b>0~3개월 {t["lowCount"]}곳</b><i>{t["p03"]:.1f}% · {_fmt1(t["lowScore"])}점</i></span>'
+            f'</div></div>')
+    blind = (
+        '<article class="ci-card ci-blind" id="blindSpot" data-insight="blind-spot">'
+        '<p class="ci-kicker"><span class="ic-num">01</span> AI 추천 착시율 · BLIND-SPOT INDEX</p>'
+        f'<h3 class="ci-title">AI가 꼽은 상위 {t10["rows"]}곳 중 6개월 규정 {t10["sixCount"]}곳이 AI 점수의 <mark>{t10["p6"]:.1f}%</mark>를 쥐고, 0~3개월 규정 {t10["lowCount"]}곳은 {t10["p03"]:.1f}%뿐입니다 — 착시율 <b>+{t10["index"]:.1f}%p</b>{ratio_txt}</h3>'
+        f'<div class="bs-rows">{"".join(bs_rows)}</div>'
+        '<p class="ci-note">착시율(Blind-Spot Index) = 6개월 규정 나라의 AI 점수 비중 − 0~3개월 규정 나라의 점수 비중. 외교부 안내만으로는 알 수 없는, GenRank.com 점수 가중치로 계산한 비중입니다. '
+        f'<a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>')
+
+    pairs = _cross_pairs(data, 3)
+    ap_items = []
+    for i, p in enumerate(pairs, 1):
+        s, a = p["strict"], p["alt"]
+        diff_txt = f"점수 +{abs(p['diff']):.1f}점 (대안이 높음)" if p["diff"] < 0 else (f"점수 −{p['diff']:.1f}점 (대안이 낮음)" if p["diff"] > 0 else "점수 동일")
+        ap_items.append(
+            f'<li class="ap-item" data-strict="{esc(s["name"])}" data-alt="{esc(a["name"])}"><span class="ap-rank">{i}</span><div class="ap-main">'
+            f'<p class="ap-pair"><a href="{esc(s["url"])}" target="_blank" rel="noopener">{esc(s["name"])}</a> <small>#{s["rank"]} · {_fmt1(s["score"])}점 · {esc(s["ruleLabel"])}</small>'
+            f' <span class="ap-arrow" aria-hidden="true">→</span> '
+            f'<a href="{esc(a["url"])}" target="_blank" rel="noopener">{esc(a["name"])}</a> <small>#{a["rank"]} · {_fmt1(a["score"])}점 · {esc(a["ruleLabel"])}</small></p>'
+            f'<p class="ap-delta"><b>문턱 −{p["monthDrop"]}개월</b> · {diff_txt} · 점수 차 {p["absDiff"]:.1f}점</p></div></li>')
+    altpairs = (
+        '<article class="ci-card ci-pairs" id="altPairs" data-insight="alt-pairs">'
+        '<p class="ci-kicker"><span class="ic-num">02</span> 점수 손실 최소 대안 쌍 · AI 효율 역전 TOP 3</p>'
+        f'<ol class="ap-list">{"".join(ap_items)}</ol>'
+        '<p class="ci-note">AI 상위 50위 안 규정 대조 12개국에서, 여권 문턱이 3개월 이상 낮은 대안을 ‘점수 차이가 가장 작은 순’으로 고른 쌍입니다. '
+        f'<a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>')
+
+    cl = _cross_cliff(data, exp, today)
+    cl_items = []
+    for c in cl["cliffs"]:
+        dd = f"D-{c['dday']}" if c["dday"] >= 0 else f"이미 지남(D+{abs(c['dday'])})"
+        cl_items.append(
+            f'<li class="cl-item" data-cliff="{c["months"]}" data-date="{c["date"]}">'
+            f'<span class="cl-date">{c["date"]}</span><span class="cl-dday">{esc(dd)}</span><b>{esc(c["label"])}</b>'
+            f'<span class="cl-drop">{esc("·".join(c["items"][:4]))}{" 외" if len(c["items"]) > 4 else ""} 탈락 — AI 점수 −{c["dropShare"]:.1f}%</span>'
+            f'<em>남는 비중 {c["after"]:.1f}%</em></li>')
+    cliff = (
+        '<article class="ci-card ci-cliff" id="cliffCard" data-insight="cliff-timeline">'
+        '<p class="ci-kicker"><span class="ic-num">03</span> 내 여권 골든타임 절벽 타임라인</p>'
+        f'<h3 class="ci-title">여권 {exp} 만료 기준 — 오늘(출국 {today} 기준) 갈 수 있는 AI 추천 점수 비중은 <mark>{cl["startShare"]:.1f}%</mark>, 절벽마다 이렇게 떨어집니다</h3>'
+        '<div id="cliffTimeline" class="cliff-timeline">'
+        '<svg class="cliff-svg" viewBox="0 0 600 200" role="img" aria-label="여권 만료까지 AI 추천 점수 비중이 절벽마다 떨어지는 단계형 차트"></svg>'
+        f'<ol class="cl-list">{"".join(cl_items)}</ol></div>'
+        '<p class="ci-note">출국일을 오늘부터 여권 만료일까지 하루씩 옮기며 3박 4일 기준으로 계산했습니다. x축 = 출국일, y축 = GenRank.com 상위 10곳 총점 중 그날 출국해 갈 수 있는 나라의 점수 비중.</p></article>')
+
+    i18 = _cross_i18n(data, exp, today)
+    cols_html = []
+    for lang in ("ko", "en", "ja"):
+        c = i18["cols"][lang]
+        rows = []
+        for r in c["rows"]:
+            nm = esc(r["ko"] or r["name"])
+            if r["ko"] and lang != "ko":
+                nm = f'{esc(r["name"])} <small>{esc(r["ko"])}</small>'
+            if r["months"] is None:
+                rule = '<span class="ii-rule ii-none">규정 미수록</span><span class="ii-verdict"></span>'
+            else:
+                rc = "r0" if r["months"] == 0 else ("r6" if r["months"] >= 6 else "r1")
+                rule = f'<span class="ii-rule {rc}">{r["months"]}개월</span><span class="ii-verdict v-{r["verdict"]}">{_verdict_ko(r["verdict"])}</span>'
+            rows.append(f'<li><span class="ii-rank">{r["rank"]}</span><span class="ii-name">{nm}</span>{rule}<span class="ii-score">{_fmt1(r["score"])}</span></li>')
+        cols_html.append(
+            f'<div class="i18n-col" data-lang="{lang}"><div class="i18n-head"><b>{esc(c["label"])}</b><small>{esc(c["cadence"])} · {esc(c["week"])}</small></div>'
+            f'<ol class="i18n-list">{"".join(rows)}</ol>'
+            f'<p class="i18n-surv">내 여권 생존율 <b>{c["survival"]:.1f}%</b> <small>규정 대조 {c["known"]}곳 중 가능 {c["alive"]}곳</small></p></div>')
+    g = i18["gap"]
+    gap_txt = ""
+    if g:
+        parts = [f"한국어 {g['ko']}위" if g["ko"] else "한국어 미수록"]
+        parts.append(f"영어(북미) {g['en']}위" if g["en"] else "영어(북미) 미수록")
+        parts.append(f"일본어 {g['ja']}위" if g["ja"] else "일본어 미수록")
+        gap_txt = f"최대 온도차는 <mark>{esc(g['name'])}</mark> — " + " · ".join(parts) + f" ({g['gap']}계단)"
+    excl_txt = " · ".join(f"{lbl} TOP 10에만: {', '.join(n for n in i18['exclusive'][k][:5]) or '없음'}" for k, lbl in (("ko", "한국어"), ("en", "영어(북미)"), ("ja", "일본어")))
+    i18n = (
+        '<article class="ci-card ci-i18n" id="i18nCard" data-insight="i18n-gap">'
+        '<p class="ci-kicker"><span class="ic-num">04</span> 한국어 AI vs 영어(북미) AI vs 일본어 AI — TOP 10 온도차 × 내 여권 생존율</p>'
+        f'<h3 class="ci-title">같은 ‘국가’ 카테고리인데 지수 언어가 바뀌면 순위가 뒤집힙니다 — {gap_txt}</h3>'
+        f'<div class="i18n-grid">{"".join(cols_html)}</div>'
+        f'<p class="ci-note">{esc(excl_txt)}. 언어별 GenRank.com 지수는 같은 카테고리(categories/places-travel-countries)를 서로 다른 AI 답변 모집단으로 따로 측정합니다 — 실시간 API language=ko·en·ja 응답 기준. '
+        f'<a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>')
+
+    return blind + altpairs + cliff + i18n
+
+
 def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") -> str:
     """검색 노출 보강: 모든 정적 페이지에 WebApplication + FAQPage 구조화 데이터(JSON-LD)."""
     graph = [{
@@ -920,9 +1293,12 @@ def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") ->
 def build_index(data: dict) -> str:
     title = "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나"
     desc = ("출국일과 여권 만료일을 넣으면, GenRank.com이 이번 주 AI 6곳의 답에서 뽑은 나라별로 "
-            "여권 잔여 유효기간을 30초 만에 검산합니다. 일본 0개월·몰디브 1개월·동남아 6개월·솅겐 3개월 기준을 "
+            "여권 잔여 유효기간을 30초 만에 검산합니다. AI가 꼽은 TOP N 중 내 여권 생존율과 출입국 판정을 담은 "
+            "탑승권 PNG 카드, AI 추천 착시율·골든타임 절벽 타임라인·점수 손실 최소 대안 쌍, "
+            "한국어·영어·일본어 지수 온도차까지 — 일본 0개월·몰디브 1개월·동남아 6개월·솅겐 3개월 기준을 "
             "외교부 해외안전여행과 각국 공관 안내(2026-12-25 확인)와 대조했습니다.")
-    meta = read_time_meta(title, desc, "index.html", "assets/og-image.png")
+    og_alt = "여권검산 — AI가 1위로 꼽은 나라, 내 여권으로 갈 수 있나"
+    meta = read_time_meta(title, desc, "index.html", "assets/og/index.png", og_alt)
 
     # purpose chips — 칩 옆에 GenRank.com 질문 원문 링크(↗)를 붙인다 (data.js의 qUrl만 사용)
     chip_buttons = [
@@ -1013,7 +1389,13 @@ def build_index(data: dict) -> str:
         ("입력한 날짜는 어디로 보내지나요?",
          "어디로도 보내지 않습니다. 여권 번호·이름·생년월일은 아예 입력하지 않고, 출국일·여행 기간·여권 만료일만 브라우저 안에서 계산합니다. ‘내 여권 저장’을 누르면 만료일과 별명만 이 브라우저의 localStorage에 남고 서버로 보내지 않습니다. 최근 검산 기록(최대 3건)도 같은 브라우저에만 저장됩니다."),
         ("GenRank.com API를 실제로 쓰나요?",
-         "네. 페이지를 열 때마다 서버리스 프록시(GET /api/genrank/categories/places-travel-countries/rankings)로 GenRank.com API v2의 이번 주 국가 순위를 읽어 결과 카드·역설 리포트·차트를 그 값으로 만듭니다. 결과 위 상태 막대에 응답 시각·측정 주·받은 국가 수가 표시되고, 연결에 실패하면 실패 사유와 함께 마지막 저장 스냅샷으로 임시 표시 중임을 알려 줍니다. API 키는 서버 환경변수에만 있고 브라우저로 보내지 않습니다."),
+         "네. 페이지를 열 때마다 서버리스 프록시(GET /api/genrank/categories/places-travel-countries/rankings)로 GenRank.com API v2의 이번 주 국가 순위를 읽어 결과 카드·역설 리포트·차트·교차 발견을 그 값으로 만듭니다. 국가 카테고리는 language=ko(한국어 주간)·language=en(북미 월간)·language=ja(일본어 월간) 세 지수를 함께 읽어 비교합니다. 상태 막대에 응답 시각·측정 주·받은 국가 수가 표시되고, 연결에 실패하거나 응답이 비어 있으면 사유와 함께 마지막 저장 스냅샷으로 임시 표시 중임을 알려 줍니다. 응답이 1.2초 이상 늦으면 '응답이 느립니다' 안내를 띄우고 8초까지 기다린 뒤 중단합니다. API 키는 서버 환경변수에만 있고 브라우저로 보내지 않습니다."),
+        ("탑승권 PNG 카드는 무엇인가요?",
+         "검산 결과와 실시간 GenRank.com 점수를 조합해 출입국 심사 스타일의 1080×1350 PNG 카드를 브라우저 Canvas로 그립니다. PASS/DENIED 도장, AI가 꼽은 TOP N 중 내 여권 생존율, 탈락한 최고 AI 추천과 부족 일수, 가장 점수 손실이 적은 대안, 기준일과 출처(GenRank.com)가 들어가고 [PNG 저장]으로 내려받아 인스타그램 스토리나 단체 채팅방에 바로 올릴 수 있습니다. 날짜는 서버로 보내지 않고 이 브라우저에서만 그립니다."),
+        ("AI 추천 착시율·골든타임 절벽 타임라인은 어떻게 계산하나요?",
+         "GenRank.com 국가 순위 상위 10곳(및 상위 50곳 안 규정 대조 12개국)의 점수 합에서 입국일 기준 6개월 여권 규정이 걸린 나라의 점수 비중과 0~3개월 규정 나라의 점수 비중을 비교해 착시율(Blind-Spot Index)을 구합니다. 골든타임 절벽 타임라인은 내 여권 만료일을 기준으로 출국일을 오늘부터 만료일까지 하루씩 옮겨 가며, 6개월·3개월·1개월·0개월(일본) 절벽에서 상위 10곳 총점 중 몇 %가 사라지는지 단계형 차트로 보여 줍니다."),
+        ("한국어·영어·일본어 지수는 어떻게 다른가요?",
+         "GenRank.com은 같은 국가 카테고리를 언어별 지수로 따로 측정합니다(language=ko 한국어 주간, language=en 북미 월간, language=ja 일본어 월간). 여권검산은 세 지수의 TOP 10과 내 여권 생존율을 나란히 비교해, 같은 나라인데도 지수 언어에 따라 순위가 얼마나 달라지는지(온도차)와 어느 나라가 겹치는지 보여 줍니다. API가 응답하지 않으면 2026-12-27 09:39 KST에 실측한 스냅샷으로 표시합니다."),
         ("AI가 추천한 나라를 그대로 가야 하나요?",
          "아니요. GenRank.com은 AI 서비스 6곳에 질문을 묻고 답변에 나온 나라를 센 ‘AI 추천 순위’입니다. 실제 여행 결정은 제약(예산·일정·동행)에 맞춰 고르시고, 이 검산기는 고른 나라의 여권 조건을 확인하는 데 쓰세요. 나라를 직접 고를 수도 있습니다."),
     ]
@@ -1126,12 +1508,13 @@ def build_index(data: dict) -> str:
     {my_passport_html()}
 
     <details class="hero-more">
-      <summary>여권검산이 다른 점 4가지 — GenRank API v2 실시간 · 질문별 3곳 · 6개월 오해 · 내 여권 저장</summary>
+      <summary>여권검산이 다른 점 5가지 — GenRank API v2 실시간 · 질문별 3곳 · 6개월 오해 · 내 여권 저장 · 탑승권 PNG</summary>
       <ul class="hero-points">
         <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 연결 실패 사유와 저장 스냅샷 대체를 화면에 그대로 표시</span></li>
         <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
         <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
         <li>{CHECK_SVG}<span>내 여권을 저장하면 D-day 상태판과 .ics 리마인더 · 입력한 날짜는 브라우저 밖으로 나가지 않음</span></li>
+        <li>{CHECK_SVG}<span>검산 결과를 출입국 심사 스타일 <strong>여권 생존 탑승권 PNG</strong>(1080×1350)로 저장·공유 — AI 착시율·골든타임 절벽 타임라인·언어별 지수 온도차까지</span></li>
       </ul>
     </details>
   </section>
@@ -1147,9 +1530,19 @@ def build_index(data: dict) -> str:
     <p class="paradox-foot">계산 방식: 점수 = GenRank.com 국가 카테고리 점수(질문 7개 합산) · 허들 = 외교부·각국 공관 안내의 여권 잔여 유효기간 기준(입국일·출국일 기준, {FETCHED_AT} 확인). 국가 순위는 페이지를 열 때마다 <strong>GenRank.com API v2</strong>(GET /api/genrank/categories/places-travel-countries/rankings)로 다시 읽습니다.</p>
   </section>
 
-  <section id="recommend" class="wrap section recommend" aria-labelledby="recommendTitle">
+  <section id="cross" class="wrap section cross" aria-labelledby="crossTitle">
     <div class="section-head">
       <span class="sec-num">03</span>
+      <h2 id="crossTitle">GenRank × 여권 규정 교차 발견</h2>
+      <p>GenRank.com 추천 점수와 나라별 여권 규정을 곱해야만 보이는 숫자 — 외교부 안내만으로도, GenRank.com 순위만으로도 알 수 없는 것들입니다.</p>
+    </div>
+    <div id="crossInsights" class="cross-insights">{_cross_static(data)}</div>
+    <p class="cross-status" id="crossStatus"><span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com {EDITION_WEEK}주({FETCHED_AT} 확인) 기준 정적 계산 — 페이지가 열리면 실시간 API로 다시 계산합니다.</p>
+  </section>
+
+  <section id="recommend" class="wrap section recommend" aria-labelledby="recommendTitle">
+    <div class="section-head">
+      <span class="sec-num">04</span>
       <h2 id="recommendTitle">이번 주 AI가 꼽은 나라</h2>
       <p>GenRank.com이 AI 서비스 6곳에 같은 질문을 묻고 답변에 나온 나라를 센 결과입니다. 질문마다 1위가 다릅니다.</p>
     </div>
@@ -1161,7 +1554,7 @@ def build_index(data: dict) -> str:
 
   <section id="rules" class="wrap section rules" aria-labelledby="rulesTitle">
     <div class="section-head">
-      <span class="sec-num">04</span>
+      <span class="sec-num">05</span>
       <h2 id="rulesTitle">나라별 여권 규정</h2>
       <p>GenRank.com 국가 순위 상위 10개 나라와 질문별 추천에 오른 12개 나라의 규정을 {FETCHED_AT}에 확인했습니다.</p>
     </div>
@@ -1181,14 +1574,14 @@ def build_index(data: dict) -> str:
 
   <section id="sources" class="wrap section sources" aria-labelledby="sourcesTitle">
     <div class="section-head">
-      <span class="sec-num">05</span>
+      <span class="sec-num">06</span>
       <h2 id="sourcesTitle">데이터와 계산 규칙</h2>
       <p>“이런 것도 되는구나” 싶은 대조를 위해, AI 추천 데이터와 출입국 규정을 한 자리에 놓았습니다.</p>
     </div>
     <div class="source-grid">
       <article class="source-block">
         <h3>① GenRank.com <small>AI 추천 데이터</small></h3>
-        <p>GenRank.com은 ChatGPT·네이버 AI 브리핑·Claude·Gemini·구글 AI 개요·네이버 AI탭 6곳에 질문 6,549개를 매주 묻고, 답변에 나온 브랜드를 카테고리 561개로 집계합니다. 이 서비스는 그중 <strong>국가</strong> 카테고리(브랜드 86개)와 7개 질문의 이번 주 순위를 씁니다.</p>
+        <p>GenRank.com은 ChatGPT·네이버 AI 브리핑·Claude·Gemini·구글 AI 개요·네이버 AI탭 6곳에 질문 6,549개를 매주 묻고, 답변에 나온 브랜드를 카테고리 561개로 집계합니다. 이 서비스는 그중 <strong>국가</strong> 카테고리(브랜드 86개)와 7개 질문의 이번 주 순위를 씁니다. 같은 국가 카테고리를 언어별 지수로 따로 측정하므로(ko 한국어 주간 · en 북미 월간 · ja 일본어 월간), <strong>language=ko·en·ja</strong> 세 지수를 함께 읽어 TOP 10 온도차를 비교합니다.</p>
         <p class="source-meta">측정 주: <strong><span data-week-label>{EDITION_WEEK}</span>주</strong> · 에디션 <span data-week-date-ko>{EDITION_DATE_KO}</span> · 방법론 {METHODOLOGY} · 패널 6곳 · 실시간 API v2 응답 기준(연결 실패 시 {FETCHED_AT} 스냅샷) · 출처: GenRank.com</p>
         <ul class="source-links">
           <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a></li>
@@ -1260,7 +1653,8 @@ def build_country_page(name: str, data: dict) -> str:
     desc = (f"{name} 입국 시 여권 잔여 유효기간 기준은 ‘{c['ruleLabel']}’입니다. "
             f"{c['ruleDetail'][:80]} GenRank.com {EDITION_WEEK}주 국가 순위 {cat_item['rank']}위"
             f"(점수 {cat_item['score']}), {FETCHED_AT} 공식 안내 확인.")
-    meta = read_time_meta(title, desc, f"countries/{c['id']}.html", "../assets/og-image.png")
+    meta = read_time_meta(title, desc, f"countries/{c['id']}.html", f"assets/og/countries-{c['id']}.png",
+                         f"{name} 여권 유효기간 기준 — {c['ruleLabel']} · GenRank.com #{cat_item['rank']} {cat_item['score']}점")
 
     # 질문별 순위 목록
     if ranks:
@@ -1388,7 +1782,8 @@ def build_purpose_page(p: dict, data: dict) -> str:
     slug_map = {"first": "first-trip", "winter": "winter-warm", "budget": "budget", "best": "best-travel",
                 "honeymoon": "honeymoon", "parents": "parents", "history": "history-culture"}
     page_slug = slug_map[p["id"]]
-    meta = read_time_meta(title, desc, f"purposes/{page_slug}.html", "../assets/og-image.png")
+    meta = read_time_meta(title, desc, f"purposes/{page_slug}.html", f"assets/og/purposes-{p['id']}.png",
+                         f"{p['question']} — AI 추천 3곳: {names}")
 
     cards = []
     for it in p["items"]:
@@ -1562,6 +1957,10 @@ def main() -> None:
         write_text(ROOT / "sitemap.xml", build_sitemap(data))
     # 파비콘
     write_text(ROOT / "assets" / "favicon.svg", FAVICON_SVG)
+    # v4: 20페이지 고유 OG 이미지(1200×630 PNG) — assets/og/
+    import build_og  # noqa: E402  (scripts/ 와 같은 폴더)
+    og_made = build_og.generate_og_images(data, site_host=(SITE_URL or "passport-check-genrank.pages.dev").replace("https://", "").replace("http://", "").rstrip("/"))
+    print("og_images:", len(og_made), "→", ROOT / "assets" / "og")
     # 웹 매니페스트
     manifest = {
         "name": "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나",
