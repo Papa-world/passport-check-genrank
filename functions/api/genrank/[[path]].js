@@ -5,7 +5,9 @@
  * - API 키는 Pages 프로젝트 환경변수(Encrypted) GENRANK_API_KEY에만 둡니다. 브라우저로 보내지 않습니다.
  * - 번역: GET /api/genrank/categories/places-travel-countries/rankings?language=ko
  *         → GET https://www.genrank.com/api/v2/categories/places-travel-countries/rankings?language=ko
- * - 허용한 경로만 넘깁니다(임의 프록시 금지). language=ko 고정.
+ * - 허용한 경로만 넘깁니다(임의 프록시 금지).
+ * - v4: language는 ko(한국어 지수, 기본)·en(북미 지수)·ja(일본어 지수)만 통과시키고
+ *       그 외 값은 ko로 고정합니다(GenRank.com API v2는 같은 카테고리를 언어별로 따로 측정).
  * - 응답은 6시간 캐시(s-maxage=21600). 주간 측정(일요일 KST)이 새로 나오면 자연스럽게 갱신됩니다.
  *
  * 라우팅: functions/api/genrank/[[path]].js → /api/genrank/* (catch-all)
@@ -61,12 +63,16 @@ export async function onRequest(context) {
     return json(503, { error: 'GENRANK_API_KEY is not configured on the server', code: 'NO_API_KEY' });
   }
 
+  const LANGUAGES = { ko: true, en: true, ja: true };
   const params = new URLSearchParams();
+  let language = 'ko';
   url.searchParams.forEach(function (value, k) {
     if (k === 'language') return;
     if (value !== undefined && value !== null && value !== '') params.set(k, String(value));
   });
-  params.set('language', 'ko');
+  var wantLang = url.searchParams.get('language');
+  if (wantLang && LANGUAGES[String(wantLang).toLowerCase()]) language = String(wantLang).toLowerCase();
+  params.set('language', language);
 
   const controller = new AbortController();
   const timer = setTimeout(function () { controller.abort(); }, 8000);
