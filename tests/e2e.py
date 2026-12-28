@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-여권검산 v4 Playwright 헤드리스 E2E (v3 627검사 전체 유지 + v4 탑승권 PNG·교차 발견·빈결과/느린응답·OG 20장 검사).
+여권검산 v5 Playwright 헤드리스 E2E (v3 627·v4 1,038검사 전체 유지 + v5 오인감점 보완 검사).
+
+v5 추가 검사:
+- 초기 HTML(JS 실행 전): '저장 스냅샷/저장 자료' 기본 표시 제거, 상단 배지 'API 연결 중…', #apiStatus '실시간 API 불러오는 중…' + data-slow-ms=1200·data-timeout-ms=8000,
+  #apiStateGuide 상태 대응 안내, #paradoxStatus·#crossStatus 불러오는 중, 기본 예시 결과(#result) 표시
+- 첫 화면 기본 예시 결과(인기 전체 TOP 5 × 3월 도쿄 날짜): 실시간 API 문구 일관(결과 상단·#resultOrigin·#apiStatus·#crossInsights·#crossStatus·#paradoxStatus),
+  정적 HTML의 다음 행동 4종(최소 손실 대안 1클릭 전환·정부24 온라인 재발급·재발급 마지노선 .ics 저장·출국 전 체크리스트)과 실제 작동(체크리스트 토글·.ics 다운로드·1클릭 전환·정부24 href)
+- 탑승권 PNG 하단 녹색 대안 박스와 '기준일' 글자 간격 8~12px(픽셀 측정)
+- 오류/빈 결과 배너 '임시 스냅샷 표시 중 · 다시 시도'·data-api-code 확인
 
 v4 추가 검사:
 - 탑승권/탈락 영수증(#receiptCard): Canvas 1080×1350 실제 드로잉(픽셀 확인), PNG 다운로드 이벤트·파일 검증, 공유 링크 복사, PASS/DENIED 두 경우
@@ -450,7 +458,7 @@ def main():
     buckets = {k: {"console": [], "pageerror": [], "requestfailed": [], "bad_response": [], "external": []}
                for k in ("desktop", "mobile", "subpages")}
     summary = {"samples": {}, "edges": {}, "pages": {}, "screenshots": [], "notes": {},
-               "live_mock": {"week": "2026-53", "expected_share": SIX_SHARE, "avg_six": AVG_SIX, "avg_low": AVG_LOW}, "v4": {}}
+               "live_mock": {"week": "2026-53", "expected_share": SIX_SHARE, "avg_six": AVG_SIX, "avg_low": AVG_LOW}, "v4": {}, "v5": {}}
 
     srv, port = start_server(ROOT)
     base = f"http://127.0.0.1:{port}"
@@ -472,6 +480,7 @@ def main():
             monitor(page, base, buckets["desktop"])
             page.goto(url, wait_until="load")
             wait_api(page, "live")
+            page.wait_for_function("() => document.querySelectorAll('#result [data-live-phrase]').length > 0", timeout=6000)
 
             # ---- 첫 화면 기본 ----
             ck.contains(page.title(), "여권검산", "index title")
@@ -479,7 +488,18 @@ def main():
             ck.eq(page.locator(".sample[data-sample]").count(), 5, "샘플 5종 개수")
             ck.eq(page.locator(".chip[data-purpose]").count(), 8, "여행 목적 칩 개수(전체+7질문)")
             ck.eq(page.locator("#countryPick option").count(), 13, "나라 직접 선택 옵션(빈값+12개국)")
-            ck.ok(not page.locator("#result").is_visible(), "초기 결과 숨김")
+            # ---- v5: 첫 화면 기본 예시 결과 (인기 전체 TOP 5 × 3월 도쿄 샘플 날짜) — 실시간 API 응답 수신 후 재렌더 ----
+            ck.ok(page.locator("#result").is_visible(), "v5: 첫 화면 기본 예시 결과 표시(숨김 아님)")
+            ck.eq(page.locator("#result .country-card").count(), 5, "v5: 첫 화면 기본 결과 카드 5장(인기 전체 TOP 5)")
+            ck.eq([c.get_attribute("data-country") for c in page.locator("#result .country-card").all()],
+                  ["베트남", "일본", "태국", "대만", "이탈리아"], "v5: 기본 예시 카드 순서 = 실시간 API 상위 5개국")
+            ck.eq(page.locator("#dep").input_value(), "2027-03-12", "v5: 기본 예시 출국일 입력값")
+            ck.eq(page.locator("#nights").input_value(), "3", "v5: 기본 예시 기간")
+            ck.eq(page.locator("#exp").input_value(), "2027-08-20", "v5: 기본 예시 만료일")
+            ck.eq(page.locator("#purposeChips .chip.is-active").get_attribute("data-purpose"), "all", "v5: 기본 예시 목적 = 인기 전체")
+            ck.contains(page.locator("#result .result-eyebrow").inner_text(), "실시간 API · 2026-53주 · 50개국 수신", "v5: 기본 결과 카드 상단 실시간 API 문구")
+            ck.contains(page.locator("#resultOrigin").inner_text(), "실시간 API · 2026-53주 · 50개국 수신", "v5: 기본 결과 출처 줄 실시간 API 문구")
+            ck.eq(page.evaluate("() => window.__PASSPORT_CHECK__.apiConfig()"), {"slowMs": 1200, "timeoutMs": 8000}, "v5: API 지연 1200ms·타임아웃 8000ms 상수")
             ck.eq(live_state["hits"], 1, "페이지 열 때 실시간 API 1회 호출")
             ck.ok(any("/api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50" in u for u in live_reqs),
                   "브라우저가 요청한 URL = /api/genrank/categories/places-travel-countries/rankings?language=ko&limit=50")
@@ -541,6 +561,17 @@ def main():
             bar = page.locator("#apiStatus")
             ck.eq(bar.get_attribute("data-api-state"), "live", "API 상태 막대 data-api-state=live")
             bar_txt = bar.inner_text()
+            # ---- v5: '실시간 API · {측정 주} · {count}개국 수신' 문구 일관성 ----
+            v5_live_phrase = "실시간 API · 2026-53주 · 50개국 수신"
+            page.wait_for_function("(p) => { const el = document.querySelector('#crossInsights [data-cross-live]'); return el && el.innerText.includes(p); }", arg=v5_live_phrase, timeout=6000)
+            ck.contains(bar_txt, v5_live_phrase, "v5: #apiStatus 실시간 API 문구 일관")
+            ck.contains(page.locator("#result .result-eyebrow").inner_text(), v5_live_phrase, "v5: 결과 카드 상단 실시간 API 문구 일관")
+            ck.contains(page.locator("#resultOrigin").inner_text(), v5_live_phrase, "v5: #resultOrigin 실시간 API 문구 일관")
+            ck.contains(page.locator("#crossInsights [data-cross-live]").inner_text(), v5_live_phrase, "v5: #crossInsights 실시간 API 문구 일관")
+            ck.contains(page.locator("#crossStatus").inner_text(), v5_live_phrase, "v5: #crossStatus 실시간 API 문구 일관")
+            ck.contains(page.locator("#paradoxStatus").inner_text(), v5_live_phrase, "v5: #paradoxStatus 실시간 API 문구 일관")
+            ck.eq(bar.get_attribute("data-slow-ms"), "1200", "v5: #apiStatus data-slow-ms=1200")
+            ck.eq(bar.get_attribute("data-timeout-ms"), "8000", "v5: #apiStatus data-timeout-ms=8000")
             ck.contains(bar_txt, "실시간 API 응답", "API 상태 막대: 실시간 API 응답")
             ck.contains(bar_txt, "GenRank.com API v2", "API 상태 막대: API v2")
             ck.contains(bar_txt, "2026-53주", "API 상태 막대: 측정 주(API week_start)")
@@ -581,6 +612,58 @@ def main():
             ck.ok(len(idx_links) >= 80, f"첫 HTML GenRank.com 링크 {len(idx_links)}개(전 데이터 포인트)")
             ck.ok(set(idx_links) <= allowed_gr, f"첫 HTML GenRank 링크 전부 검증 URL 집합 안 (밖={sorted(set(idx_links) - allowed_gr)[:3]})")
             ck.ok('href=""' not in html, "빈 href 없음(index)")
+
+            # ---- v5: 초기 HTML(JS 실행 전) — '스냅샷/저장 자료' 오인 문구 제거 · 상태 대응 안내 · 기본 결과 다음 행동 ----
+            ck.ok("저장 자료" not in html, "v5: 초기 HTML에 '저장 자료' 문구 없음")
+            ck.ok("저장 스냅샷" not in html, "v5: 초기 HTML에 '저장 스냅샷' 문구 없음(오류 안내만 임시 스냅샷)")
+            ck.ok('data-mode="snapshot"' not in html, "v5: 초기 HTML 상단 배지 data-mode=snapshot 없음")
+            ck.ok('id="modeBadge" data-mode="loading"' in html, "v5: 초기 HTML 상단 배지 data-mode=loading")
+            ck.contains(html, 'id="modeBadge" data-mode="loading" title="실시간 GenRank API 불러오는 중…">API 연결 중…</span>', "v5: 초기 배지 문구 'API 연결 중…'")
+            init_m = re.search(r'<div class="api-status" id="apiStatus"([^>]*)>(.*?)</div>', html, re.S)
+            ck.ok(init_m is not None, "v5: 초기 #apiStatus 존재")
+            if init_m:
+                ck.contains(init_m.group(1), 'data-api-state="loading"', "v5: 초기 #apiStatus data-api-state=loading")
+                ck.contains(init_m.group(1), 'data-slow-ms="1200"', "v5: 초기 #apiStatus data-slow-ms=1200")
+                ck.contains(init_m.group(1), 'data-timeout-ms="8000"', "v5: 초기 #apiStatus data-timeout-ms=8000")
+                ck.contains(init_m.group(2), "실시간 API 불러오는 중…", "v5: 초기 #apiStatus '실시간 API 불러오는 중…'")
+                ck.not_contains(init_m.group(2), "스냅샷", "v5: 초기 #apiStatus에 스냅샷 문구 없음")
+            guide_m = re.search(r'<p class="api-guide" id="apiStateGuide".*?</p>', html, re.S)
+            ck.ok(guide_m is not None, "v5: 초기 #apiStateGuide 상태 대응 안내 존재")
+            gtxt = guide_m.group(0) if guide_m else ""
+            ck.contains(gtxt, 'data-guide="slow"', "v5: 상태 안내 — 지연 항목")
+            ck.contains(gtxt, "1.2초", "v5: 상태 안내 — 1.2초 지연 경고")
+            ck.contains(gtxt, "8초", "v5: 상태 안내 — 8초 타임아웃")
+            ck.contains(gtxt, "AbortController", "v5: 상태 안내 — AbortController")
+            ck.contains(gtxt, 'data-guide="empty"', "v5: 상태 안내 — 빈 결과 항목")
+            ck.contains(gtxt, 'data-guide="error"', "v5: 상태 안내 — 오류 항목")
+            ck.contains(gtxt, "임시 스냅샷 표시 중", "v5: 상태 안내 — 오류 시 임시 스냅샷 표시 중")
+            ck.contains(gtxt, "다시 시도", "v5: 상태 안내 — 다시 시도")
+            for pid in ("paradoxStatus", "crossStatus"):
+                pm = re.search(rf'<p class="[^"]*" id="{pid}">(.*?)</p>', html, re.S)
+                pt = pm.group(1) if pm else ""
+                ck.contains(pt, "실시간 GenRank API 불러오는 중…", f"v5: 초기 #{pid} = 실시간 GenRank API 불러오는 중…")
+                ck.not_contains(pt, "저장 스냅샷", f"v5: 초기 #{pid}에 저장 스냅샷 문구 없음")
+            res_open = re.search(r'<div id="result" class="result"([^>]*)>', html)
+            ck.ok(res_open is not None and "hidden" not in res_open.group(1), "v5: 초기 #result 숨김 아님(정적 기본 결과 표시)")
+            ck.eq(html.count('class="country-card"'), 5, "v5: 초기 HTML 기본 결과 카드 5장")
+            ck.contains(html[:html.find('<section id="paradox"')], "실시간 GenRank API 불러오는 중…", "v5: 초기 검산기 영역 결과 상단 '실시간 GenRank API 불러오는 중…'")
+            ck.not_contains(html, "질문 결과 스냅샷", "v5: 초기 HTML에 '질문 결과 스냅샷' 기본 표시 없음")
+            rm = re.search(r'<div id="result".*?(?=<div class="my-passport")', html, re.S)
+            rhtml = rm.group(0) if rm else ""
+            ck.contains(rhtml, "최소 손실 대안 1클릭 전환", "v5: 정적 기본 결과 — 최소 손실 대안 1클릭 전환")
+            ck.ok(len(re.findall(r'data-jump-country="[^"]+"', rhtml)) >= 1, "v5: 정적 기본 결과 — data-jump-country 버튼")
+            ck.contains(rhtml, 'href="https://www.gov.kr/portal/service/serviceInfo/126200000030"', "v5: 정적 기본 결과 — 정부24 온라인 재발급 외부 링크")
+            ck.contains(rhtml, "정부24 여권 재발급 신청", "v5: 정적 기본 결과 — 정부24 링크 문구")
+            ck.contains(rhtml, "온라인 재발급", "v5: 정적 기본 결과 — 온라인 재발급 문구")
+            ck.contains(rhtml, "재발급 마지노선 .ics 저장", "v5: 정적 기본 결과 — 재발급 마지노선 .ics 저장 버튼")
+            ck.ok(len(re.findall(r'data-card-ics="[^"]+"', rhtml)) >= 1, "v5: 정적 기본 결과 — data-card-ics 버튼")
+            ck.contains(rhtml, "출국 전 체크리스트", "v5: 정적 기본 결과 — 출국 전 체크리스트")
+            ck.ok(len(re.findall(r'data-checklist-toggle="[^"]+"', rhtml)) >= 1, "v5: 정적 기본 결과 — data-checklist-toggle 버튼")
+            ck.ok(len(re.findall(r'class="checklist" data-checklist=', rhtml)) >= 1, "v5: 정적 기본 결과 — 체크리스트 패널")
+            ck.ok("스냅샷" not in rhtml, "v5: 정적 기본 결과에 스냅샷 문구 없음")
+            ck.ok('id="receiptCard"' in rhtml and 'id="receiptCanvas"' in rhtml, "v5: 정적 기본 결과에 탑승권(#receiptCard) 포함")
+            summary["v5"]["initial_html"] = {"result_visible": bool(res_open and "hidden" not in res_open.group(1)), "country_cards": html.count('class="country-card"'),
+                                          "has_guide": guide_m is not None, "snapshot_word_count": html.count("스냅샷")}
 
             # ---- AI 추천 역설 리포트 (실시간 API 응답으로 재계산) ----
             hero_txt = page.locator("#paradoxHero").inner_text()
@@ -951,6 +1034,20 @@ def main():
             ck.eq(cv["band"], [20, 33, 45], f"v4: Canvas 상단 잉크 밴드가 실제로 그려짐 (band={cv['band']})")
             ck.eq(cv["bg"], [244, 239, 228], f"v4: Canvas 종이 배경 (bg={cv['bg']})")
             ck.ok(cv["url"] > 60000, f"v4: Canvas PNG 데이터 크기({cv['url']})")
+            # ---- v5: 탑승권 PNG 하단 녹색 대안 박스 아랫줄과 '기준일' 글자 간격 8~12px ----
+            gap_info = page.evaluate("""() => {
+              const c = document.querySelector('#receiptCanvas'); const g = c.getContext('2d');
+              const img = g.getImageData(0, 1100, 1080, 120).data;
+              const nonpaper = (y) => { let n = 0; for (let x = 64; x < 1016; x++) { const i = ((y - 1100) * 1080 + x) * 4; if (Math.abs(img[i]-244)+Math.abs(img[i+1]-239)+Math.abs(img[i+2]-228) > 30) n++; } return n; };
+              let boxBottom = -1;
+              for (let y = 1140; y < 1160; y++) { if (nonpaper(y) >= 500) boxBottom = y; }
+              let textTop = -1;
+              for (let y = boxBottom + 1; y < 1200; y++) { if (nonpaper(y) > 0) { textTop = y; break; } }
+              return { boxBottom, textTop, gap: textTop - boxBottom - 1 };
+            }""")
+            ck.ok(gap_info["boxBottom"] > 0 and gap_info["textTop"] > 0, f"v5: 탑승권 녹색 박스 하단·기준일 글자 행 감지 ({gap_info})")
+            ck.ok(8 <= gap_info["gap"] <= 12, f"v5: 탑승권 녹색 대안 박스 아랫줄과 '기준일' 글자 간격 8~12px (gap={gap_info['gap']}px·boxBottom={gap_info['boxBottom']}·textTop={gap_info['textTop']})")
+            summary["v5"]["receipt_gap"] = gap_info
             with page.expect_download(timeout=8000) as dl_info:
                 page.locator("#receiptPngBtn").click()
             rdl = dl_info.value
@@ -1180,6 +1277,61 @@ def main():
             ctx.close()
 
             # =====================================================================
+            # (A2) v5: 첫 화면 기본 예시 결과의 다음 행동 컨트롤이 실제로 작동
+            # =====================================================================
+            v5ctx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR",
+                                        permissions=["clipboard-read", "clipboard-write"])
+            v5_state = {"mode": "ok", "hits": 0}
+            v5ctx.route("**/api/genrank/**", api_route_handler(state=v5_state))
+            vp = v5ctx.new_page()
+            monitor(vp, base, buckets["desktop"])
+            vp.goto(url, wait_until="load")
+            wait_api(vp, "live")
+            vp.wait_for_function("() => document.querySelectorAll('#result [data-live-phrase]').length > 0 && document.querySelectorAll('#crossInsights [data-cross-live]').length > 0", timeout=6000)
+            vs = result_snapshot(vp)
+            ck.eq([c["name"] for c in vs["cards"]], ["베트남", "일본", "태국", "대만", "이탈리아"], "v5: 첫 화면 기본 결과 카드(실시간 API 순서)")
+            ck.eq([c["verdict"] for c in vs["cards"]], ["fail", "pass", "fail", "fail", "pass"], "v5: 첫 화면 기본 결과 판정")
+            ck.ok(vs["cards"][0]["jump"] == "japan", f"v5: 불가 카드(베트남) 최소 손실 대안 = 일본(actual={vs['cards'][0]['jump']!r})")
+            ck.contains(vs["origin"], "실시간 API · 2026-53주 · 50개국 수신", "v5: 첫 화면 결과 출처 줄 실시간 API 문구")
+            ck.contains(vs["eyebrow"], "실시간 API · 2026-53주 · 50개국 수신", "v5: 첫 화면 결과 eyebrow 실시간 API 문구")
+            ck.contains(vs["cards"][0]["text"], "최소 손실 대안 1클릭 전환", "v5: 불가 카드 최소 손실 대안 1클릭 전환")
+            ck.contains(vs["cards"][0]["text"], "정부24 여권 재발급 신청", "v5: 불가 카드 정부24 온라인 재발급")
+            ck.contains(vs["cards"][0]["text"], "재발급 알림 .ics 저장", "v5: 불가 카드 재발급 마지노선 .ics 저장")
+            ck.contains(vs["cards"][1]["text"], "출국 전 체크리스트", "v5: 가능 카드 출국 전 체크리스트")
+            # 출국 전 체크리스트 토글
+            vp.locator('.country-card[data-country="일본"] [data-checklist-toggle]').click()
+            vp.wait_for_timeout(100)
+            ck.ok(vp.locator('.checklist[data-checklist="일본"]').is_visible(), "v5: 첫 화면 기본 결과 — 체크리스트 토글 작동")
+            vp.locator('.country-card[data-country="일본"] [data-checklist-toggle]').click()
+            # 재발급 마지노선 .ics 저장 버튼 → 실제 다운로드
+            with vp.expect_download(timeout=6000) as dl_info:
+                vp.locator('.country-card[data-country="베트남"] [data-card-ics]').click()
+            dlv = dl_info.value
+            ck.ok(dlv.suggested_filename.startswith("여권검산_재발급알림_베트남_") and dlv.suggested_filename.endswith(".ics"), f"v5: 첫 화면 기본 결과 — 재발급 .ics 다운로드({dlv.suggested_filename})")
+            icsv = Path(dlv.path()).read_text(encoding="utf-8")
+            ck.contains(icsv, "BEGIN:VCALENDAR", "v5: 첫 화면 기본 결과 .ics VCALENDAR")
+            ck.contains(icsv, "여권 마지노선 30일 전 알림 — 베트남", "v5: 첫 화면 기본 결과 .ics 마지노선 30일 전 알림")
+            # 정부24 외부 링크 (새 창·noopener)
+            gov = vp.locator('#result .country-card[data-country="베트남"] a[data-action="renewal-gov24"]')
+            ck.eq(gov.count(), 1, "v5: 첫 화면 기본 결과 — 정부24 온라인 재발급 링크 1개")
+            ck.eq(gov.get_attribute("href"), "https://www.gov.kr/portal/service/serviceInfo/126200000030", "v5: 정부24 링크 href")
+            ck.eq(gov.get_attribute("target"), "_blank", "v5: 정부24 링크 새 창")
+            ck.ok("noopener" in (gov.get_attribute("rel") or ""), "v5: 정부24 링크 rel noopener")
+            ck.ok(gov.is_visible(), "v5: 정부24 링크 표시")
+            summary["v5"]["default_result"] = {"cards": [c["name"] for c in vs["cards"]], "verdicts": [c["verdict"] for c in vs["cards"]],
+                                                "ics_file": dlv.suggested_filename, "gov_href": gov.get_attribute("href")}
+            # 최소 손실 대안 1클릭 전환 → 일본 직접 선택 결과
+            vp.locator('.country-card[data-country="베트남"] [data-jump-country]').click()
+            wait_result(vp)
+            vj = result_snapshot(vp)
+            ck.eq(len(vj["cards"]), 1, "v5: 1클릭 전환 후 카드 1장")
+            ck.eq(vj["cards"][0]["name"], "일본", "v5: 1클릭 전환 결과 = 최고 점수 대안 일본")
+            ck.eq(vj["cards"][0]["verdict"], "pass", "v5: 1클릭 전환 결과 일본 가능")
+            ck.eq(vj["countryPick"], "japan", "v5: 1클릭 전환 후 나라 선택 = japan")
+            ck.contains(vj["origin"], "실시간 API · 2026-53주 · 50개국 수신", "v5: 1클릭 전환 결과도 실시간 API 문구")
+            v5ctx.close()
+
+            # =====================================================================
             # (B) 실시간 API HTTP 500 → 오류 배너·[다시 시도] 복구
             # =====================================================================
             ectx = browser.new_context(viewport={"width": 1280, "height": 900}, locale="ko-KR")
@@ -1198,7 +1350,8 @@ def main():
             ck.contains(ebar_txt, "서버 오류 HTTP 500", "[500] 오류 배너: 실패 사유(HTTP 500)")
             ck.contains(ebar_txt, "UPSTREAM_ERROR", "[500] 오류 배너: 업스트림 코드")
             ck.contains(ebar_txt, "마지막 저장 스냅샷", "[500] 오류 배너: 저장 스냅샷 대체 표시")
-            ck.contains(ebar_txt, "임시 표시 중", "[500] 오류 배너: 임시 표시 중")
+            ck.contains(ebar_txt, "임시 스냅샷 표시 중", "[500] 오류 배너: 임시 스냅샷 표시 중")
+            ck.eq(ebar.get_attribute("data-api-code"), "UPSTREAM_ERROR", "v5: [500] 오류 배너 data-api-code=UPSTREAM_ERROR")
             ck.contains(ebar_txt, "2026-52주", "[500] 오류 배너: 스냅샷 측정 주")
             ck.eq(ep.locator("#apiRetryBtn").inner_text().strip(), "다시 시도", "[500] 다시 시도 버튼")
             ck.eq(ep.locator("#modeBadge").get_attribute("data-mode"), "error", "[500] 상단 배지 error")
@@ -1220,6 +1373,9 @@ def main():
             ck.contains(es["cards"][0]["text"], "스냅샷 대체", "[500] 카드에 스냅샷 대체 태그")
             ck.contains(es["origin"], "실시간 API 연결 실패", "[500] 결과 출처 줄: 연결 실패")
             ck.contains(es["origin"], "마지막 저장 스냅샷", "[500] 결과 출처 줄: 저장 스냅샷")
+            ck.contains(es["origin"], "임시 스냅샷 표시 중", "v5: [500] 결과 출처 줄: 임시 스냅샷 표시 중")
+            ck.contains(ep.locator("#crossInsights [data-cross-live]").inner_text(), "임시 스냅샷 표시 중 · 다시 시도", "v5: [500] #crossInsights 임시 스냅샷 표시 중 · 다시 시도")
+            ck.contains(ep.locator("#paradoxStatus").inner_text(), "임시 스냅샷 표시 중", "v5: [500] #paradoxStatus 임시 스냅샷 표시 중")
             ck.contains(es["eyebrow"], "스냅샷 대체 · API 실패", "[500] 결과 eyebrow 스냅샷 대체")
             ck.contains(es["note"], "GenRank.com", "[500] 결과 주석 출처")
             ck.eq([c["verdict"] for c in es["cards"]], ["pass"] * 5, "[500] 스냅샷 대체 결과 판정 정상")
@@ -1276,7 +1432,8 @@ def main():
             ck.contains(ztxt, "EMPTY_RANKINGS", "[빈 결과] 사유 코드 EMPTY_RANKINGS")
             ck.contains(ztxt, "rankings가 빈 배열", "[빈 결과] 사유 설명")
             ck.contains(ztxt, "마지막 저장 스냅샷", "[빈 결과] 저장 스냅샷 대체 표시")
-            ck.contains(ztxt, "임시 표시 중", "[빈 결과] 임시 표시 중 안내")
+            ck.contains(ztxt, "임시 스냅샷 표시 중", "[빈 결과] 임시 스냅샷 표시 중 안내")
+            ck.eq(zbar.get_attribute("data-api-code"), "EMPTY_RANKINGS", "v5: [빈 결과] data-api-code=EMPTY_RANKINGS")
             ck.eq(zp.locator("#apiRetryBtn").inner_text().strip(), "다시 시도", "[빈 결과] [다시 시도] 버튼")
             ck.eq(zp.locator("#modeBadge").get_attribute("data-mode"), "empty", "[빈 결과] 상단 배지 data-mode=empty")
             ck.contains(zp.locator("#modeBadge").inner_text(), "빈 결과 · 스냅샷", "[빈 결과] 상단 배지 문구")
@@ -1291,6 +1448,9 @@ def main():
             ck.contains(zs["cards"][0]["text"], "359.7", "[빈 결과] 스냅샷 점수 359.7")
             ck.contains(zs["origin"], "실시간 API 빈 결과", "[빈 결과] 결과 출처 줄: 빈 결과")
             ck.contains(zs["origin"], "마지막 저장 스냅샷", "[빈 결과] 결과 출처 줄: 저장 스냅샷")
+            ck.contains(zs["origin"], "임시 스냅샷 표시 중", "v5: [빈 결과] 결과 출처 줄: 임시 스냅샷 표시 중")
+            ck.contains(zp.locator("#crossInsights [data-cross-live]").inner_text(), "임시 스냅샷 표시 중 · 다시 시도", "v5: [빈 결과] #crossInsights 임시 스냅샷 표시 중 · 다시 시도")
+            ck.contains(zp.locator("#paradoxStatus").inner_text(), "임시 스냅샷 표시 중", "v5: [빈 결과] #paradoxStatus 임시 스냅샷 표시 중")
             ck.contains(zp.locator("#receiptSummary").inner_text(), "출처: GenRank.com", "[빈 결과] 탑승권 카드도 스냅샷 기준으로 표시")
             zp.evaluate("() => { const el = document.querySelector('#apiStatus'); const y = el.getBoundingClientRect().top + window.scrollY - 92; window.scrollTo(0, y); }")
             zp.wait_for_timeout(300)
@@ -1337,6 +1497,7 @@ def main():
             ck.contains(slow_txt, "실시간 API 불러오는 중…", "[느린 응답] 로딩 스피너 텍스트 유지")
             ck.contains(slow_txt, "1.2초 넘게 기다리는 중", "[느린 응답] 지연 경과 안내")
             ck.contains(slow_txt, "최대 8초 후 중단", "[느린 응답] 8초 타임아웃 안내")
+            ck.contains(slow_txt, "임시 스냅샷 표시", "v5: [느린 응답] 8초 후 임시 스냅샷 대체 안내")
             ck.eq(lp.locator("#apiStatus .api-dot.is-loading").count(), 1, "[느린 응답] 로딩 점 표시")
             lp.locator("#apiStatus").scroll_into_view_if_needed()
             lp.wait_for_timeout(150)
@@ -1350,6 +1511,7 @@ def main():
             wait_api(lp, "live")
             live_txt = lp.locator("#apiStatus").inner_text()
             ck.contains(live_txt, "실시간 API 응답", "[느린 응답] 응답 도착 후 실시간 API 응답")
+            ck.contains(live_txt, "실시간 API · 2026-53주 · 50개국 수신", "v5: [느린 응답] 응답 도착 후 실시간 API 문구 일관")
             ck.contains(live_txt, "늦은 응답", "[느린 응답] 늦게 온 응답의 소요 시간 표기")
             ck.contains(live_txt, "초 소요", "[느린 응답] 소요 시간(초)")
             ck.eq(lp.locator("#apiStatus").get_attribute("data-slow"), "0", "[느린 응답] 응답 후 data-slow=0")
@@ -1481,8 +1643,9 @@ def main():
             wait_result(mp)
             ck.ok(mp.evaluate("() => parseFloat(getComputedStyle(document.querySelector('#result')).paddingBottom) >= 8"), "모바일 결과에 sticky 바용 padding-bottom ≥ 8px")
             ck.ok(mp.evaluate("() => parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom || getComputedStyle(document.documentElement).scrollPaddingBottom) >= 0"), "scroll-padding 설정")
-            mp.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
-            mp.wait_for_timeout(400)
+            mp.evaluate("() => { const de = document.documentElement; const prev = de.style.scrollBehavior; de.style.scrollBehavior = 'auto'; window.scrollTo(0, de.scrollHeight); de.style.scrollBehavior = prev; }")
+            mp.wait_for_function("() => Math.abs(window.scrollY + window.innerHeight - document.documentElement.scrollHeight) < 8", timeout=4000)
+            mp.wait_for_timeout(200)
             gap = mp.evaluate("""() => { const s = document.querySelector('#stickyVerdict').getBoundingClientRect(); const f = document.querySelector('.site-footer').getBoundingClientRect(); return {sb: s.bottom, ft: f.top, vh: window.innerHeight}; }""")
             ck.ok(gap["ft"] < gap["vh"] and gap["sb"] <= gap["ft"] + 1, f"모바일 페이지 끝에서 sticky 바가 푸터를 가리지 않음 (sticky.bottom={round(gap['sb'])}, footer.top={round(gap['ft'])})")
 
