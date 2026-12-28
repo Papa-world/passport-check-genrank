@@ -489,6 +489,8 @@ ul, ol { margin: 0; padding: 0; }
   font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0; line-height: 1.45; white-space: nowrap;
 }
 .api-tag.is-snapshot { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+.api-tag.is-loading { border-color: var(--amber); background: var(--amber-soft); color: var(--amber); }
+.api-tag.api-tag-live { font-variant-numeric: tabular-nums; }
 .mode-badge[data-mode="loading"] { border-color: var(--amber); color: var(--amber); }
 .mode-badge[data-mode="loading"]::before { background: var(--amber); }
 .result-origin { margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--paper-2); font-size: 12px; color: var(--ink-2); line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -672,6 +674,11 @@ ul, ol { margin: 0; padding: 0; }
 }
 .api-src:hover, .origin-links a:hover { border-bottom-color: var(--red); color: var(--red-ink); }
 .api-status .api-src { flex-shrink: 0; }
+/* v5: API 상태 대응 안내 — 종이-잉크 톤의 작은 한 줄 (#apiStatus 바로 아래) */
+.api-guide { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 6px 2px 0; padding: 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.api-guide .ag-k { font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.06em; color: var(--ink-2); border: 1px solid var(--line-2); border-radius: 2px; padding: 0 5px; background: var(--paper-2); }
+.api-guide span b { color: var(--ink-2); font-weight: 600; }
+.api-guide span em { font-style: normal; font-family: var(--mono); font-size: 10.5px; color: var(--ink); }
 .origin-links { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; margin-left: 6px; }
 
 /* collapsible explanation below results */
@@ -1070,6 +1077,9 @@ ul, ol { margin: 0; padding: 0; }
 .receipt-status { min-height: 18px; margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--green); }
 .receipt-fine { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
 
+.ci-live-line { margin: 0 0 4px; padding: 7px 11px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--paper-2); font-size: 12px; line-height: 1.55; color: var(--ink-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ci-live-line.is-loading { border-style: dashed; }
+.ci-live-line.is-fallback { border-color: var(--amber); background: var(--amber-soft); }
 .cross-status { margin-top: 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cross-insights { display: grid; gap: 16px; }
 .ci-card { background: var(--paper-2); border: 1px solid var(--ink); border-radius: 2px; box-shadow: var(--shadow-sm); padding: 18px 20px 16px; min-width: 0; }

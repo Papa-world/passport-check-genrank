@@ -115,7 +115,17 @@
     try { var o = JSON.parse(raw); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
   }
 
-  /* ---------------- live GenRank.com API state (primary data source) ---------------- */
+  /* ---------------- live GenRank.com API state (primary data source) ----------------
+   * v5: API 상태 처리 함수를 역할별로 정리 —
+   *   showApiLoading()      요청 시작 ('실시간 GenRank API 불러오는 중…')
+   *   showApiSlowNotice()   API_SLOW_MS(1200ms) 초과 시 '응답이 느립니다' 안내
+   *   showApiLive()         응답 성공 → '실시간 API · {측정 주} · {count}개국 수신'
+   *   showApiEmpty(problem) HTTP 200 빈 결과(EMPTY_RANKINGS 등) → 빈 결과 배너 + [다시 시도]
+   *   showApiError(err)     5xx·네트워크·8초 타임아웃 → 임시 스냅샷 표시 중 + [다시 시도]
+   *   retryApiFetch()       [다시 시도] 버튼 → fetchLiveApi()
+   * ------------------------------------------------------------------------------ */
+  var API_SLOW_MS = 1200;     // 이 시간(ms) 넘게 응답이 없으면 '응답이 느립니다' 경고
+  var API_TIMEOUT_MS = 8000;  // AbortController로 요청을 중단하는 최대 대기(ms)
   var api = {
     state: 'idle',      // idle | snapshot | loading | live | empty | error
     reason: '',
@@ -136,6 +146,8 @@
     byName: {}          // name -> entry (only countries this app has rules for)
   };
   function isLive() { return api.state === 'live'; }
+  function apiIsPending() { return api.state === 'idle' || api.state === 'loading'; }
+  function apiLivePhrase() { return '실시간 API · ' + api.weekLabel + '주 · ' + api.count + '개국 수신'; }
   function genrankUrl() {
     var proxy = String(CONFIG.proxyBase || '').trim();
     if (!proxy) return '';
@@ -156,16 +168,18 @@
   function curWeekStart() { return (isLive() && api.weekStart) ? api.weekStart : DATA.meta.editionDate; }
   function curEditionKo() { return koDate(curWeekStart()); }
   function originTextPlain() {
-    if (isLive()) return 'GenRank.com API v2 실시간 응답 (' + api.generatedLabel + ' KST 생성 · ' + api.weekLabel + '주 · ' + api.total + '개국 중 ' + api.count + '개국 수신)';
-    if (api.state === 'empty') return '실시간 API 빈 결과(' + api.reason + ') — 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 임시 표시';
-    if (api.state === 'error') return '실시간 API 연결 실패(' + api.reason + ') — 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 임시 표시';
-    return '저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)';
+    if (isLive()) return apiLivePhrase() + ' — GenRank.com API v2 실시간 응답 (' + api.generatedLabel + ' KST 생성 · ' + api.total + '개국 중 ' + api.count + '개국 수신)';
+    if (api.state === 'empty') return '실시간 API 빈 결과(' + api.reason + ') — 임시 스냅샷 표시 중 · 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 대체';
+    if (api.state === 'error') return '실시간 API 연결 실패(' + api.reason + ') — 임시 스냅샷 표시 중 · 마지막 저장 스냅샷 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인)으로 대체';
+    if (apiIsPending()) return '실시간 GenRank API 불러오는 중… (응답이 도착하면 측정 주·수신 국가 수를 표시)';
+    return '저장 스냅샷 모드 ' + DATA.meta.editionWeek + '주(' + DATA.meta.fetchedAt + ' 확인 · API 프록시 미설정)';
   }
   function apiTagHTML() {
     if (isLive()) return '<span class="api-tag" title="GenRank.com API v2 실시간 응답에서 받은 값입니다">실시간 API</span>';
-    if (api.state === 'error') return '<span class="api-tag is-snapshot" title="실시간 API 연결 실패 — 저장 스냅샷 값으로 대체 표시 중">스냅샷 대체</span>';
-    if (api.state === 'empty') return '<span class="api-tag is-snapshot" title="실시간 API가 빈 결과를 돌려줘 저장 스냅샷으로 대체 표시 중">빈 결과 · 스냅샷 대체</span>';
-    return '<span class="api-tag is-snapshot" title="저장 스냅샷 값">스냅샷</span>';
+    if (api.state === 'error') return '<span class="api-tag is-snapshot" title="실시간 API 연결 실패 — 임시 스냅샷으로 대체 표시 중">스냅샷 대체</span>';
+    if (api.state === 'empty') return '<span class="api-tag is-snapshot" title="실시간 API가 빈 결과를 돌려줘 임시 스냅샷으로 대체 표시 중">빈 결과 · 스냅샷 대체</span>';
+    if (apiIsPending()) return '<span class="api-tag is-loading" title="실시간 GenRank API 응답을 기다리는 중">실시간 API 불러오는 중…</span>';
+    return '<span class="api-tag is-snapshot" title="저장 스냅샷 모드">스냅샷</span>';
   }
   // 순위 배열: 실시간 API 응답이 있으면 그것이 1차 데이터, 없을 때만 저장 스냅샷
   function rankedUniverse(limit) {
@@ -556,15 +570,15 @@
       var alt = bestAlternative(inp, ev.name);
       html += '<p class="na-title">' + (ev.verdict === 'fail' ? '지금 할 수 있는 다음 행동' : '여유가 없을 때 다음 행동') + '</p><div class="na-list">';
       if (alt) {
-        html += '<button type="button" class="na-btn na-primary" data-jump-country="' + esc(alt.id) + '">' +
-          '<span class="na-kicker">내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지</span>' +
+        html += '<button type="button" class="na-btn na-primary" data-jump-country="' + esc(alt.id) + '" data-action="least-loss-alt">' +
+          '<span class="na-kicker">최소 손실 대안 1클릭 전환 — 내 여권으로 지금 갈 수 있는 최고 점수 AI 추천지</span>' +
           '<span class="na-label">' + esc(alt.name) + ' — ' + alt.score.toFixed(1) + '점 · ' + esc(alt.ruleShort) + (alt.ev.verdict === 'caution' ? ' (여유 ' + alt.ev.margin + '일)' : '') + '</span>' +
           '<span class="na-go" aria-hidden="true">→</span></button>';
       } else {
         html += '<p class="na-none">지금 여권으로는 12개 나라 모두 불가예요. 재발급이 먼저입니다.</p>';
       }
-      html += '<a class="na-btn" href="' + esc(DATA.renewal.onlineUrl) + '" target="_blank" rel="noopener"><span>정부24 여권 재발급 신청</span><span class="na-ext" aria-hidden="true">↗</span></a>';
-      html += '<button type="button" class="na-btn" data-card-ics="' + esc(ev.name) + '"><span>재발급 알림 .ics 저장</span><small>마지노선 30일 전 · 재발급 권장일</small></button>';
+      html += '<a class="na-btn" data-action="renewal-gov24" href="' + esc(DATA.renewal.onlineUrl) + '" target="_blank" rel="noopener" aria-label="정부24 온라인 재발급 신청 (새 창)"><span>정부24 여권 재발급 신청 <small>온라인 재발급</small></span><span class="na-ext" aria-hidden="true">↗</span></a>';
+      html += '<button type="button" class="na-btn" data-card-ics="' + esc(ev.name) + '" data-action="renewal-ics" aria-label="재발급 마지노선 .ics 저장 — 마지노선 30일 전 · 재발급 권장일"><span>재발급 알림 .ics 저장</span><small>마지노선 30일 전 · 재발급 권장일</small></button>';
       html += '<a class="na-btn" href="countries/' + esc(c.id) + '.html"><span>이 조건으로 ' + esc(ev.name) + ' 상세 규정 보기</span><span class="na-ext" aria-hidden="true">→</span></a>';
       html += '</div>';
     } else {
@@ -572,7 +586,7 @@
       html += '<a class="na-btn" href="countries/' + esc(c.id) + '.html?dep=' + esc(inp.dep) + '&amp;nights=' + inp.nights + '&amp;exp=' + esc(inp.exp) + '"><span>이 조건으로 ' + esc(ev.name) + ' 상세 규정 보기</span><span class="na-ext" aria-hidden="true">→</span></a>';
       html += '<button type="button" class="na-btn" data-card-copy="1">요약 복사</button>';
       html += '<button type="button" class="na-btn" data-card-txt="1">검산표 .txt</button>';
-      html += '<button type="button" class="na-btn na-checklist-toggle" data-checklist-toggle="' + esc(ev.name) + '" aria-expanded="false"><span>출국 전 체크리스트</span><span class="cl-count" data-cl-count="' + esc(ev.name) + '">' + checklistCount(ev.name) + '/' + CHECKLIST_ITEMS.length + '</span></button>';
+      html += '<button type="button" class="na-btn na-checklist-toggle" data-checklist-toggle="' + esc(ev.name) + '" data-action="checklist" aria-expanded="false" title="출국 전 준비 체크리스트"><span>출국 전 체크리스트</span><span class="cl-count" data-cl-count="' + esc(ev.name) + '">' + checklistCount(ev.name) + '/' + CHECKLIST_ITEMS.length + '</span></button>';
       html += '</div>' + checklistHTML(ev.name, c.id);
     }
     html += '</div>';
@@ -741,34 +755,45 @@
     var sourceText = (res.kind === 'question') ? 'GenRank.com 질문 페이지' : 'GenRank.com 국가 카테고리';
 
     var originBadge = isLive()
-      ? '<span class="api-tag">실시간 API 응답</span>'
-      : (api.state === 'error' ? '<span class="api-tag is-snapshot">스냅샷 대체 · API 실패</span>' : (api.state === 'empty' ? '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span>' : '<span class="api-tag is-snapshot">저장 스냅샷</span>'));
+      ? '<span class="api-tag">실시간 API 응답</span> <span class="api-tag api-tag-live" data-live-phrase>' + esc(apiLivePhrase()) + '</span>'
+      : (api.state === 'error' ? '<span class="api-tag is-snapshot">스냅샷 대체 · API 실패</span>'
+        : (api.state === 'empty' ? '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span>'
+          : (apiIsPending() ? '<span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span>'
+            : '<span class="api-tag is-snapshot">저장 스냅샷 모드</span>')));
     var originLine;
     if (isLive()) {
-      originLine = '국가 순위·점수: <strong>GenRank.com API v2 실시간 응답</strong> — GET /api/genrank/categories/' + esc(DATA.meta.categoryKey) + '/rankings · ' + esc(api.generatedLabel) + ' KST 생성 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 측정 주 ' + esc(api.weekLabel) + ' (' + esc(koDate(api.weekStart)) + ' 에디션)';
+      originLine = '<strong data-live-phrase>' + esc(apiLivePhrase()) + '</strong> — GenRank.com API v2 실시간 응답 · GET /api/genrank/categories/' + esc(DATA.meta.categoryKey) + '/rankings · 생성 ' + esc(api.generatedLabel) + ' KST · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 측정 주 ' + esc(api.weekLabel) + ' (' + esc(koDate(api.weekStart)) + ' 에디션)';
     } else if (api.state === 'empty') {
-      originLine = '실시간 API 빈 결과(' + esc(api.reason) + ') — 국가 순위·점수는 <strong>마지막 저장 스냅샷</strong>(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중';
+      originLine = '실시간 API 빈 결과(' + esc(api.reason) + ') — <strong>임시 스냅샷 표시 중</strong> · 국가 순위·점수는 마지막 저장 스냅샷(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 대체 · [다시 시도] 버튼으로 재요청';
     } else if (api.state === 'error') {
-      originLine = '실시간 API 연결 실패(' + esc(api.reason) + ') — 국가 순위·점수는 <strong>마지막 저장 스냅샷</strong>(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중';
+      originLine = '실시간 API 연결 실패(' + esc(api.reason) + ') — <strong>임시 스냅샷 표시 중</strong> · 국가 순위·점수는 마지막 저장 스냅샷(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 대체 · [다시 시도] 버튼으로 재요청';
+    } else if (apiIsPending()) {
+      originLine = '<strong>실시간 GenRank API 불러오는 중…</strong> — 응답이 도착하면 국가 순위·점수를 이번 주 GenRank.com API v2 응답으로 다시 계산합니다.';
     } else {
-      originLine = '국가 순위·점수: 저장 스냅샷(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)';
+      originLine = '저장 스냅샷 모드(GenRank.com ' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인 · API 프록시 미설정)';
     }
     if (res.kind === 'question') originLine = '질문별 1~3위: GenRank.com 질문 결과(' + esc(res.purpose.week || DATA.meta.editionWeek) + '주 스냅샷) · ' + originLine;
     originLine += ' <span class="origin-links">' +
       (res.kind === 'question' && res.purpose.qUrl ? '<a href="' + esc(res.purpose.qUrl) + '" target="_blank" rel="noopener">질문 GenRank 원문 ↗</a>' : '') +
       '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a></span>';
     var eyebrowBadge = res.kind === 'question'
-      ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : (api.state === 'empty' ? ' <span class="api-tag is-snapshot">국가 순위 빈 결과 · 스냅샷 대체</span>' : '')))
+      ? '<span class="api-tag is-snapshot">질문 결과 스냅샷</span>' + (isLive() ? ' <span class="api-tag">국가 순위 실시간 API</span> <span class="api-tag api-tag-live" data-live-phrase>' + esc(apiLivePhrase()) + '</span>' : (api.state === 'error' ? ' <span class="api-tag is-snapshot">국가 순위 스냅샷 대체</span>' : (api.state === 'empty' ? ' <span class="api-tag is-snapshot">국가 순위 빈 결과 · 스냅샷 대체</span>' : (apiIsPending() ? ' <span class="api-tag is-loading">국가 순위 실시간 API 불러오는 중…</span>' : ''))))
       : originBadge;
 
     var tally = n === 1
       ? '<strong>' + verdictWord(evals[0].verdict) + '</strong><span>' + esc(evals[0].name) + '</span>'
       : '<strong>' + pass + '/' + n + '</strong><span>갈 수 있는 곳' + (caution ? ' · 주의 ' + caution : '') + (fail ? ' · 불가 ' + fail : '') + '</span>';
 
+    // v5: API 응답 전에는 저장된 주차를 먼저 보여 주지 않고 '실시간 API 불러오는 중'으로 시작한다(질문 스냅샷 제외).
+    var pendingRanking = apiIsPending() && res.kind !== 'question';
+    var eyebrowLead = pendingRanking ? 'GenRank.com API v2 ' : ('GenRank.com ' + esc(week) + '주 ');
+    var noteLead = pendingRanking
+      ? '<strong>측정 주:</strong> 실시간 GenRank API 응답이 도착하면 표시됩니다.'
+      : '<strong>측정 주:</strong> GenRank.com ' + esc(week) + '주 (' + esc(res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo()) + ' 에디션)';
     root.innerHTML = '' +
       '<div class="result-head">' +
         '<div>' +
-          '<p class="result-eyebrow">검산 결과 · ' + esc(purposeLabel) + ' · GenRank.com ' + esc(week) + '주 ' + eyebrowBadge + '</p>' +
+          '<p class="result-eyebrow">검산 결과 · ' + esc(purposeLabel) + ' · ' + eyebrowLead + eyebrowBadge + '</p>' +
           '<h3 id="resultHeadline">' + esc(headline) + '</h3>' +
           '<p class="result-meta" id="resultMeta">' + esc(meta) + '</p>' +
           '<p class="result-meta">' + esc(purposeLine) + '</p>' +
@@ -802,7 +827,7 @@
         '</aside>' +
       '</div>' +
       receiptHTML(res) +
-      '<p class="result-note"><strong>측정 주:</strong> GenRank.com ' + esc(week) + '주 (' + esc(res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo()) + ' 에디션) · 규정 확인일 ' + esc(DATA.meta.fetchedAt) + '. ' +
+      '<p class="result-note">' + noteLead + ' · 규정 확인일 ' + esc(DATA.meta.fetchedAt) + '. ' +
       '데이터 출처: <a href="' + esc(sourceUrl) + '" target="_blank" rel="noopener">' + esc(sourceText) + '</a> · ' +
       '<a href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a>. ' +
       '이 검산은 참고용이며 최종 입국 가능 여부는 항공사와 현지 출입국 심사관이 결정합니다. 기준일에 딱 붙은 경우 여유 있게 재발급하세요.</p>' +
@@ -831,13 +856,40 @@
     return DATA.meta.editionDate;
   }
 
-  /* ---------------- API status bar ---------------- */
+  /* ---------------- API status bar (v5: 상태별 배너) ---------------- */
   function renderModeBadge() {
     if (api.state === 'live') setBadge('live', '실시간 API · ' + api.weekLabel + '주', 'GenRank.com API v2에서 방금 받은 순위');
-    else if (api.state === 'error') setBadge('error', '스냅샷 · API 실패', '실시간 API 연결 실패 — 마지막 저장 스냅샷으로 표시 중');
-    else if (api.state === 'empty') setBadge('empty', '빈 결과 · 스냅샷', '실시간 API가 빈 결과를 돌려줘 마지막 저장 스냅샷으로 표시 중');
-    else if (api.state === 'loading') setBadge('loading', 'API 연결 중…', 'GenRank.com API v2 응답을 기다리는 중');
-    else setBadge('snapshot', '스냅샷 ' + DATA.meta.editionWeek, '저장 스냅샷(GenRank.com ' + DATA.meta.editionWeek + '주)');
+    else if (api.state === 'error') setBadge('error', '스냅샷 · API 실패', '실시간 API 연결 실패 — 임시 스냅샷 표시 중');
+    else if (api.state === 'empty') setBadge('empty', '빈 결과 · 스냅샷', '실시간 API가 빈 결과를 돌려줘 임시 스냅샷 표시 중');
+    else if (apiIsPending()) setBadge('loading', 'API 연결 중…', '실시간 GenRank API 응답을 기다리는 중');
+    else setBadge('snapshot', '스냅샷 ' + DATA.meta.editionWeek, '저장 스냅샷 모드(API 프록시 미설정)');
+  }
+  // v5: 상태별 배너 HTML — 느린 응답(1200ms) · 빈 결과(EMPTY_RANKINGS) · 오류(5xx/네트워크/8초 타임아웃) · 성공
+  function apiStatusBannerHTML() {
+    var retryBtn = '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
+    if (api.state === 'live') {
+      var slowNote = (api.slow || api.elapsedMs >= API_SLOW_MS) ? ' · 응답 ' + (api.elapsedMs / 1000).toFixed(1) + '초 소요(늦은 응답)' : '';
+      return '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>' + esc(apiLivePhrase()) + '</strong> — 실시간 API 응답 · GenRank.com API v2 · ' +
+        esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 생성 ' + esc(api.generatedLabel) + ' KST' + esc(slowNote) + '</span>' +
+        '<button type="button" class="api-btn" id="apiReloadBtn">다시 불러오기</button>';
+    }
+    if (api.state === 'empty') {
+      return '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>빈 결과 — API가 HTTP 200으로 응답했지만 순위 데이터가 비어 있습니다</strong> (' + esc(api.reason) + ') — <strong>임시 스냅샷 표시 중</strong> · 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 대체 표시</span>' + retryBtn;
+    }
+    if (api.state === 'error') {
+      return '<span class="api-dot" aria-hidden="true"></span>' +
+        '<span class="api-text"><strong>실시간 API 연결 실패</strong> (' + esc(api.reason) + ') — <strong>임시 스냅샷 표시 중</strong> · 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 대체 표시</span>' + retryBtn;
+    }
+    if (api.state === 'loading') {
+      if (api.slow) {
+        return '<span class="api-dot is-loading" aria-hidden="true"></span>' +
+          '<span class="api-text"><strong>응답이 느립니다 — 실시간 API 불러오는 중…</strong> 1.2초 넘게 기다리는 중입니다 · GenRank.com API v2 · 연결이 끊긴 것은 아니에요 (최대 8초 후 중단 · 그 뒤에는 임시 스냅샷 표시 + 다시 시도)</span>';
+      }
+      return '<span class="api-dot is-loading" aria-hidden="true"></span><span class="api-text"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2 · 측정 주·수신 국가 수는 응답이 도착하면 표시됩니다</span>';
+    }
+    return '<span class="api-dot" aria-hidden="true"></span><span class="api-text"><strong>저장 스냅샷 모드</strong> · GenRank.com ' + esc(DATA.meta.editionWeek) + '주 (' + esc(DATA.meta.fetchedAt) + ' 확인) · API 프록시 미설정</span>';
   }
   function renderApiStatus() {
     doc.documentElement.setAttribute('data-api-state', api.state);
@@ -846,33 +898,11 @@
     if (!bar) return;
     bar.setAttribute('data-api-state', api.state);
     bar.setAttribute('data-slow', (api.state === 'loading' && api.slow) ? '1' : '0');
-    var inner;
-    if (api.state === 'live') {
-      var slowNote = (api.slow || api.elapsedMs >= 1200) ? ' · 응답 ' + (api.elapsedMs / 1000).toFixed(1) + '초 소요(늦은 응답)' : '';
-      inner = '<span class="api-dot" aria-hidden="true"></span>' +
-        '<span class="api-text"><strong>실시간 API 응답</strong> · GenRank.com API v2 · <b>' + esc(api.weekLabel) + '주</b> · ' +
-        esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · 생성 ' + esc(api.generatedLabel) + ' KST' + esc(slowNote) + '</span>' +
-        '<button type="button" class="api-btn" id="apiReloadBtn">다시 불러오기</button>';
-    } else if (api.state === 'empty') {
-      inner = '<span class="api-dot" aria-hidden="true"></span>' +
-        '<span class="api-text"><strong>빈 결과 — API가 HTTP 200으로 응답했지만 순위 데이터가 비어 있습니다</strong> (' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중</span>' +
-        '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
-    } else if (api.state === 'error') {
-      inner = '<span class="api-dot" aria-hidden="true"></span>' +
-        '<span class="api-text"><strong>실시간 API 연결 실패</strong> (' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인)으로 임시 표시 중</span>' +
-        '<button type="button" class="api-btn api-retry" id="apiRetryBtn">다시 시도</button>';
-    } else if (api.state === 'loading') {
-      if (api.slow) {
-        inner = '<span class="api-dot is-loading" aria-hidden="true"></span>' +
-          '<span class="api-text"><strong>응답이 느립니다 — 실시간 API 불러오는 중…</strong> 1.2초 넘게 기다리는 중입니다 · GenRank.com API v2 · 연결이 끊긴 것은 아니에요 (최대 8초 후 중단)</span>';
-      } else {
-        inner = '<span class="api-dot is-loading" aria-hidden="true"></span><span class="api-text"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>';
-      }
-    } else {
-      inner = '<span class="api-dot" aria-hidden="true"></span><span class="api-text"><strong>저장 스냅샷 모드</strong> · GenRank.com ' + esc(DATA.meta.editionWeek) + '주 (' + esc(DATA.meta.fetchedAt) + ' 확인) · API 프록시 미설정</span>';
-    }
-    inner += '<a class="api-src" href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a>';
-    bar.innerHTML = inner;
+    bar.setAttribute('data-api-code', api.code || '');
+    bar.setAttribute('data-slow-ms', String(API_SLOW_MS));
+    bar.setAttribute('data-timeout-ms', String(API_TIMEOUT_MS));
+    bar.innerHTML = apiStatusBannerHTML() +
+      '<a class="api-src" href="' + esc(DATA.meta.categoryUrl) + '" target="_blank" rel="noopener">GenRank.com 카테고리 원문 ↗</a>';
   }
   function apiErrorReason(err) {
     if (err && (err.name === 'AbortError' || /abort/i.test(String(err.message || '')))) return '응답 시간 초과 — 8초 안에 응답이 오지 않아 중단';
@@ -934,19 +964,29 @@
     api.fetchedAt = Date.now();
     return true;
   }
-  function markApiError(err) {
-    if (err && err.httpStatus === 200) {
-      setApiEmpty({ code: err.code || 'INVALID_JSON', text: err.code === 'INVALID_JSON' ? '응답 본문이 JSON이 아님' : '응답에 순위 데이터가 없음' });
-      return;
-    }
-    api.state = 'error';
-    api.reason = apiErrorReason(err);
-    api.httpStatus = (err && err.httpStatus) || null;
-    api.code = (err && err.code) || '';
+  /* v5: 상태 전이 함수 — 이름 그대로 어떤 화면이 되는지 드러낸다 */
+  function showApiLoading() {
+    api.state = 'loading';
+    api.slow = false;
+    api.elapsedMs = 0;
+    api.code = '';
+    api.attempts++;
+    renderApiStatus();
+  }
+  function showApiSlowNotice() {
+    if (api.state !== 'loading') return;
+    api.slow = true;
+    renderApiStatus();   // '응답이 느립니다' 배너 (data-slow="1")
+  }
+  function showApiLive() {
+    api.state = 'live';
+    api.reason = '';
+    api.code = '';
+    api.slow = api.elapsedMs >= API_SLOW_MS;   // 늦게 온 응답이면 소요 시간과 '늦은 응답' 표기
     renderApiStatus();
     try { refreshAfterApiChange(); } catch (e) {}
   }
-  function setApiEmpty(problem) {
+  function showApiEmpty(problem) {
     api.state = 'empty';
     api.httpStatus = 200;
     api.code = (problem && problem.code) || 'EMPTY_RANKINGS';
@@ -955,22 +995,39 @@
     renderApiStatus();
     try { refreshAfterApiChange(); } catch (e) {}
   }
+  function showApiError(err) {
+    if (err && err.httpStatus === 200) {
+      showApiEmpty({ code: err.code || 'INVALID_JSON', text: err.code === 'INVALID_JSON' ? '응답 본문이 JSON이 아님' : '응답에 순위 데이터가 없음' });
+      return;
+    }
+    api.state = 'error';
+    api.reason = apiErrorReason(err);
+    api.httpStatus = (err && err.httpStatus) || null;
+    api.code = (err && err.code) || '';
+    api.slow = false;
+    renderApiStatus();
+    try { refreshAfterApiChange(); } catch (e) {}
+  }
+  // [다시 시도] · [다시 불러오기] 버튼 → 같은 요청을 다시 보낸다
+  function retryApiFetch() { fetchLiveApi(); }
+  // 8초 타임아웃: AbortController.abort() → catch의 showApiError → '응답 시간 초과' 배너
+  function startApiTimeout(ctrl) {
+    return setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, API_TIMEOUT_MS);
+  }
+  // 1.2초 지연 경고: 응답이 없으면 showApiSlowNotice()
+  function startApiSlowTimer() {
+    return setTimeout(showApiSlowNotice, API_SLOW_MS);
+  }
   function fetchLiveApi() {
     var url = genrankUrl();
     if (!url) { api.state = 'snapshot'; renderApiStatus(); return; }
-    api.state = 'loading';
-    api.slow = false;
-    api.elapsedMs = 0;
-    api.attempts++;
-    renderApiStatus();
+    showApiLoading();
     var started = Date.now();
-    var ctrl = null, timer = null, slowTimer = null;
+    var ctrl = null, timeoutId = null, slowId = null;
     try {
       ctrl = new AbortController();
-      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 8000);
-      slowTimer = setTimeout(function () {
-        if (api.state === 'loading') { api.slow = true; renderApiStatus(); }
-      }, 1200);
+      timeoutId = startApiTimeout(ctrl);    // 8000ms AbortController 타임아웃
+      slowId = startApiSlowTimer();         // 1200ms 느린 응답 경고
     } catch (e) {}
     fetch(url, { signal: ctrl ? ctrl.signal : undefined, headers: { Accept: 'application/json' }, cache: 'no-store' })
       .then(function (r) {
@@ -989,22 +1046,19 @@
       })
       .then(function (json) {
         api.elapsedMs = Date.now() - started;
-        var problem = inspectLiveRankings(json);
+        var problem = inspectLiveRankings(json);   // 빈 결과: EMPTY_RANKINGS·EMPTY_FIELDS·NO_RANKINGS_FIELD·NO_RULE_COUNTRY
         if (!problem && applyLiveRankings(json)) {
-          api.state = 'live';
-          api.reason = '';
-          renderApiStatus();
-          try { refreshAfterApiChange(); } catch (e) {}
+          showApiLive();
         } else {
-          setApiEmpty(problem || { code: 'EMPTY_RANKINGS', text: '순위 데이터가 비어 있음' });
+          showApiEmpty(problem || { code: 'EMPTY_RANKINGS', text: '순위 데이터가 비어 있음' });
         }
       }, function (err) {
         api.elapsedMs = Date.now() - started;
-        markApiError(err);
+        showApiError(err);
       })
       .then(function () {
-        if (timer) clearTimeout(timer);
-        if (slowTimer) clearTimeout(slowTimer);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (slowId) clearTimeout(slowId);
         fetchI18n();   // v4: 다국어 지수(en·ja)도 뒤이어 갱신
       });
   }
@@ -1276,10 +1330,10 @@
     body.innerHTML = paradoxBodyHTML();
     var st = $('#paradoxStatus');
     if (st) {
-      if (isLive()) st.innerHTML = '<span class="api-tag">실시간 API 응답</span> GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준으로 계산했습니다.';
-      else if (api.state === 'error') st.innerHTML = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
-      else if (api.state === 'empty') st.innerHTML = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
-      else if (api.state === 'loading') st.innerHTML = '<span class="api-tag is-snapshot">불러오는 중</span> 실시간 API 응답을 기다리는 동안 저장 스냅샷 기준으로 표시합니다.';
+      if (isLive()) st.innerHTML = '<span class="api-tag">' + esc(apiLivePhrase()) + '</span> 실시간 API 응답 — GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준으로 계산했습니다.';
+      else if (api.state === 'error') st.innerHTML = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 임시 스냅샷 표시 중 · 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'empty') st.innerHTML = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 임시 스냅샷 표시 중 · 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (apiIsPending()) st.innerHTML = '<span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> 응답이 도착하면 이번 주 API 응답으로 다시 계산합니다.';
       else st.innerHTML = '<span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com ' + esc(DATA.meta.editionWeek) + '주(' + esc(DATA.meta.fetchedAt) + ' 확인) 기준입니다.';
     }
     try { renderCrossInsights(); } catch (e) {}
@@ -1304,6 +1358,7 @@
       survival: n ? alive / n * 100 : 0, stamp: stamp, top: top, topFail: topFail, alt: alt,
       topFailScore: topFail ? Number(rankInfo(topFail.name).score) : null,
       exp: res.input.exp, dep: res.input.dep, nights: res.input.nights, entry: top.entry, ret: top.ret,
+      pending: res.kind !== 'question' && apiIsPending(),
       week: res.kind === 'question' ? (res.purpose.week || DATA.meta.editionWeek) : curWeek(),
       editionKo: res.kind === 'question' ? koDate(editionOfPurpose(res)) : curEditionKo(),
       catWeek: curWeek(), catEditionKo: curEditionKo(),
@@ -1312,6 +1367,7 @@
     };
   }
   function receiptSourceLine(d) {
+    if (d.pending) return '실시간 GenRank API 불러오는 중… · 응답이 도착하면 측정 주를 표시합니다 · 출처: GenRank.com';
     if (d.question) return 'GenRank.com 질문 결과 ' + d.week + '주 (' + d.editionKo + ' 에디션) · 국가 순위 ' + d.catWeek + '주 · 출처: GenRank.com';
     return 'GenRank.com ' + d.week + '주 (' + d.editionKo + ' 에디션) · 출처: GenRank.com';
   }
@@ -1472,7 +1528,8 @@
     ctx.beginPath(); ctx.moveTo(64, rowsTop + evals.length * rowH); ctx.lineTo(W - 64, rowsTop + evals.length * rowH); ctx.stroke();
 
     // 탈락한 최고 AI 추천 / 가장 점수 손실이 적은 대안
-    var boxTop = 954;
+    // v5: 녹색 대안 박스 아랫줄과 아래 '기준일' 글자 사이를 10px 안팎으로 띄운다(두 박스 모두 16px 위로).
+    var boxTop = 938;
     ctx.fillStyle = RED_SOFT; ctx.fillRect(64, boxTop, W - 128, 96); ctx.strokeStyle = RED_INK; ctx.lineWidth = 2; ctx.strokeRect(64, boxTop, W - 128, 96);
     ctx.fillStyle = RED_INK; setFont(600, 22); ctx.fillText('탈락한 최고 AI 추천', 86, boxTop + 32);
     var failTxt = receiptFailLine(d);
@@ -1735,6 +1792,15 @@
     });
     return { cols: cols, gap: gaps[0] || null, gaps: gaps, exclusive: exclusive };
   }
+  function crossLiveLineHTML() {
+    if (isLive()) {
+      return '<p class="ci-live-line" data-cross-live><span class="api-tag">' + esc(apiLivePhrase()) + '</span> GenRank.com API v2 실시간 응답 기준 · 측정 주 ' + esc(api.weekLabel) + '주 (' + esc(koDate(api.weekStart)) + ' 에디션) · 생성 ' + esc(api.generatedLabel) + ' KST</p>';
+    }
+    if (api.state === 'error') return '<p class="ci-live-line is-fallback" data-cross-live><span class="api-tag is-snapshot">임시 스냅샷 표시 중 · 다시 시도</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주)으로 대체 계산했습니다.</p>';
+    if (api.state === 'empty') return '<p class="ci-live-line is-fallback" data-cross-live><span class="api-tag is-snapshot">임시 스냅샷 표시 중 · 다시 시도</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 마지막 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주)으로 대체 계산했습니다.</p>';
+    if (apiIsPending()) return '<p class="ci-live-line is-loading" data-cross-live><span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> 응답이 도착하면 아래 4개 계산을 이번 주 API 응답으로 다시 그립니다.</p>';
+    return '<p class="ci-live-line" data-cross-live>저장 스냅샷 모드 · API 프록시 미설정 — GenRank.com ' + esc(DATA.meta.editionWeek) + '주 기준입니다.</p>';
+  }
   function crossHTML(exp) {
     var cat = DATA.meta.categoryUrl;
     var tiers = blindSpotData(), t10 = tiers[0];
@@ -1814,7 +1880,7 @@
       '<div class="i18n-grid">' + colsHtml + '</div>' +
       '<p class="ci-note">' + esc(exclTxt) + '. 언어별 GenRank.com 지수는 같은 카테고리(categories/places-travel-countries)를 서로 다른 AI 답변 모집단으로 따로 측정합니다 — 실시간 API language=ko·en·ja 응답 기준(응답이 없으면 2026-12-27 09:39 KST 실측 스냅샷). <a href="' + esc(cat) + '" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>';
 
-    return blind + altpairs + cliff + i18nHtml;
+    return crossLiveLineHTML() + blind + altpairs + cliff + i18nHtml;
   }
   function renderCrossInsights() {
     var root = $('#crossInsights');
@@ -1826,10 +1892,10 @@
       var en = i18nSource('en'), ja = i18nSource('ja');
       var i18nLive = (en && en.state === 'live') || (ja && ja.state === 'live');
       var head;
-      if (isLive()) head = '<span class="api-tag">실시간 API 응답</span> GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준 — 언어별 지수(en·ja)는 ' + (i18nLive ? '실시간 응답' : '실측 스냅샷') + ' 기준으로 계산했습니다.';
-      else if (api.state === 'error') head = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
-      else if (api.state === 'empty') head = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
-      else if (api.state === 'loading') head = '<span class="api-tag is-snapshot">불러오는 중</span> 실시간 API 응답을 기다리는 동안 저장 스냅샷 기준으로 표시합니다.';
+      if (isLive()) head = '<span class="api-tag">' + esc(apiLivePhrase()) + '</span> 실시간 API 응답 — GenRank.com API v2 · ' + esc(api.weekLabel) + '주 · ' + esc(api.total) + '개국 중 ' + esc(api.count) + '개국 수신 · ' + esc(api.generatedLabel) + ' KST 생성 기준 — 언어별 지수(en·ja)는 ' + (i18nLive ? '실시간 응답' : '실측 스냅샷') + ' 기준으로 계산했습니다.';
+      else if (api.state === 'error') head = '<span class="api-tag is-snapshot">스냅샷 대체</span> 실시간 API 연결 실패(' + esc(api.reason) + ') — 임시 스냅샷 표시 중 · 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (api.state === 'empty') head = '<span class="api-tag is-snapshot">빈 결과 · 스냅샷 대체</span> 실시간 API 빈 결과(' + esc(api.reason) + ') — 임시 스냅샷 표시 중 · 저장 스냅샷(' + esc(DATA.meta.editionWeek) + '주 · ' + esc(DATA.meta.fetchedAt) + ' 확인) 기준으로 표시 중입니다.';
+      else if (apiIsPending()) head = '<span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> 응답이 도착하면 교차 발견 4개 카드를 이번 주 API 응답으로 다시 계산합니다.';
       else head = '<span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com ' + esc(DATA.meta.editionWeek) + '주(' + esc(DATA.meta.fetchedAt) + ' 확인) 기준입니다.';
       st.innerHTML = head;
     }
@@ -2227,7 +2293,7 @@
   function handleApiBarClick(e) {
     var t = e.target.closest ? e.target.closest('button') : null;
     if (!t) return;
-    if (t.id === 'apiReloadBtn' || t.id === 'apiRetryBtn') fetchLiveApi();
+    if (t.id === 'apiReloadBtn' || t.id === 'apiRetryBtn') retryApiFetch();
   }
 
   function initEvents() {
@@ -2342,7 +2408,39 @@
       run({ noScroll: true });
       return true;
     }
-    return changed;
+    return false;
+  }
+
+  /* ---------------- v5: 기본 샘플 결과 (정적 HTML과 같은 '3월 도쿄 · 첫 해외') ---------------- */
+  function isStaticPreview() {
+    try { return new URLSearchParams(location.search).get('static') === '1'; } catch (e) { return false; }
+  }
+  function sampleById(id) {
+    for (var i = 0; i < DATA.samples.length; i++) if (DATA.samples[i].id === id) return DATA.samples[i];
+    return DATA.samples[0] || null;
+  }
+  // 첫 방문(또는 기본 상태)에 보여 주는 기본 예시 결과 — '인기 전체'(GenRank.com 국가 카테고리 실시간 순위 TOP 5) × 3월 도쿄 샘플 날짜.
+  // 정적 HTML에도 같은 결과가 들어 있다(scripts/capture_static_result.py) — JS 실행 전·정적 크롤러도 다음 행동 버튼·링크를 본다.
+  // 핵심 결과(검산할 나라·순위·점수)가 전부 API 응답에서 나오므로, 이 예시는 실시간 API 응답 기반을 바로 보여 준다.
+  // 여기서는 최근 검산 기록·URL은 건드리지 않고 화면만 채운다.
+  function applyDefaultSample() {
+    var s = sampleById('tokyo');
+    if (!s) return null;
+    setPurpose('all');
+    if (els.dep) els.dep.value = s.departure;
+    if (els.nights) els.nights.value = String(s.nights);
+    if (els.exp) els.exp.value = s.expiry;
+    if (els.overnight) els.overnight.checked = !!s.overnight;
+    state.activeSample = '';
+    $$('.sample[data-sample]').forEach(function (b) { b.classList.remove('is-active'); });
+    var saved = readSavedPassport();
+    if (saved && els.exp) els.exp.value = saved.exp;   // 저장한 여권이 있으면 그 만료일로 검산
+    var inp = readForm();
+    var res = computeResult(inp);
+    if (!res) return null;
+    state.lastResult = res;
+    renderResult(res, { noScroll: true });
+    return res;
   }
 
   /* ---------------- subpage: live badge + country category rank/score refresh ---------------- */
@@ -2394,8 +2492,9 @@
     if (saved && els.exp) els.exp.value = saved.exp;
     renderMyPassport();
     renderParadox();
-    applyQuery();
-    fetchLiveApi();
+    var ranFromQuery = applyQuery();
+    if (!ranFromQuery) applyDefaultSample();   // v5: 기본 샘플 결과를 첫 화면에 바로 표시
+    if (!isStaticPreview()) fetchLiveApi();    // ?static=1: 정적 기본 결과 캡처용(API 호출 없음)
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
@@ -2408,6 +2507,8 @@
     state: state,
     api: api,
     apiState: function () { return api.state; },
+    apiConfig: function () { return { slowMs: API_SLOW_MS, timeoutMs: API_TIMEOUT_MS }; },
+    defaultSample: applyDefaultSample,
     paradox: paradoxData,
     loss: lossData,
     lossExpValue: lossExpValue,
