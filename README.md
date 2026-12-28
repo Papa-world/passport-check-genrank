@@ -3,6 +3,29 @@
 > GenRank.com 개발·영상 공모전 2027 · 개발 트랙 출품작 (MVP)
 > GenRank.com 2026-52주(2026-12-20 에디션) + 외교부 해외안전여행·각국 공관 여권 규정(2026-12-25 확인)
 
+## v5 업데이트 (2026-12-28) — 오인 감점 보완: API 응답 기반 · 상태 처리 · 다음 행동
+
+1. **API 응답 기반 기본 결과** — 첫 방문에 보이는 기본 예시 결과(`인기 전체` GenRank.com 국가 카테고리 TOP 5 × 3월 도쿄 샘플 날짜 2027-03-12 출국 · 3박 · 여권 2027-08-20 만료)가 **첫 HTML에 정적으로 들어 있습니다**(`#result` 숨김 아님). API 응답이 도착하기 전에는 상단 배지 `API 연결 중…`, `#apiStatus`·결과 eyebrow·`#resultOrigin`·`#paradoxStatus`·`#crossStatus`·`#crossInsights` 모두 **`실시간 GenRank API 불러오는 중…`**만 표시합니다(기본 상태의 '저장 스냅샷' 표시 제거). 응답을 받으면 결과 카드 상단(`.result-eyebrow`)·`#resultOrigin`·`#apiStatus`·`#crossInsights`·`#crossStatus`·`#paradoxStatus`에 **`실시간 API · {측정 주} · {count}개국 수신`** 문구가 일관되게 표시됩니다. 실제 실패·빈 결과일 때만 **`임시 스냅샷 표시 중 · [다시 시도]`** 배너로 전환합니다.
+2. **안정성 — API 상태 처리 정리** — `assets/app.js`의 API 상태 함수를 이름으로 드러냈습니다: `API_SLOW_MS = 1200` / `API_TIMEOUT_MS = 8000`, `showApiLoading()` · `showApiSlowNotice()`(1.2초 지연 경고) · `showApiLive()` · `showApiEmpty()`(`EMPTY_RANKINGS`·`EMPTY_FIELDS`·`NO_RANKINGS_FIELD`·`NO_RULE_COUNTRY`) · `showApiError()`(5xx·네트워크·8초 `AbortController` 타임아웃) · `retryApiFetch()`([다시 시도]/[다시 불러오기]). `#apiStatus`에 `data-slow-ms="1200"`·`data-timeout-ms="8000"`·`data-api-code`, 바로 아래 `#apiStateGuide`에 지연·빈 결과·오류 시 폴백/재시도 안내를 종이-잉크 톤으로 두었습니다(첫 HTML에서도 읽힘).
+3. **핵심 기능 — 결과 뒤 다음 행동을 첫 HTML 기본 결과 카드에 정적 포함** — 기본 결과 카드 안에 **`최소 손실 대안 1클릭 전환`**(`[data-jump-country]`) · **`정부24 여권 재발급 신청 (온라인 재발급)`**(`a[data-action="renewal-gov24"]`, gov.kr 새 창) · **`재발급 알림 .ics 저장`**(`[data-card-ics]`, aria-label `재발급 마지노선 .ics 저장 — 마지노선 30일 전 · 재발급 권장일`) · **`출국 전 체크리스트`**(`[data-checklist-toggle]`)를 넣었습니다. JS가 실행되면 `applyDefaultSample()`이 같은 기준으로 다시 렌더해 버튼·링크가 실제로 작동합니다.
+4. **다시 찾아올 이유** — `#myPassport` 헤더를 1줄로 정리: `내 여권 저장 — 다시 오면 바로: 출국 6개월 전 재발급 D-day · .ics 리마인더 · 최근 검산 3건 (이 브라우저에만 저장)`.
+5. **탑승권 PNG 미세 간격** — `#receiptCard` Canvas(1080×1350)에서 하단 녹색 대안 박스 아랫줄을 16px 위로 올려(`boxTop = 938`) 아래 `기준일` 글자와 **11px** 간격을 띄웠습니다.
+
+## 심사 확인 포인트 (코드 위치)
+
+| 심사 항목 | 파일 · 함수 / 요소 | 실제 동작 | 재현 확인 방법 |
+|---|---|---|---|
+| 안정성 — 느린 응답 1200ms | `assets/app.js` `API_SLOW_MS = 1200`, `startApiSlowTimer()` → `showApiSlowNotice()` → `apiStatusBannerHTML()` | 응답이 1.2초 넘게 없으면 `#apiStatus[data-slow="1"]`에 `응답이 느립니다 — 실시간 API 불러오는 중…` 배너(최대 8초 후 중단 안내) | `tests/e2e.py` (B3) 요청을 1.45초 보류 후 `#apiStatus[data-slow="1"]`·`응답이 느립니다` 확인 · DevTools Network에서 `/api/genrank/...` 1.5초 지연 |
+| 안정성 — 8초 타임아웃 | `assets/app.js` `API_TIMEOUT_MS = 8000`, `startApiTimeout(ctrl)` → `ctrl.abort()` → `showApiError()` → `apiErrorReason()` | 8초 안에 응답이 없으면 AbortController가 요청을 중단하고 `#apiStatus[data-api-state="error"]`에 `응답 시간 초과 — 8초 안에 응답이 오지 않아 중단` + `임시 스냅샷 표시 중` + `[다시 시도]` | DevTools Network에서 요청을 8초 넘게 보류하거나 오프라인 전환 |
+| 안정성 — 빈 결과 | `assets/app.js` `inspectLiveRankings()` → `showApiEmpty(problem)` | HTTP 200이어도 `rankings[]`가 비었거나 필수 필드가 없으면 `#apiStatus[data-api-state="empty"][data-api-code="EMPTY_RANKINGS"]`(또는 `EMPTY_FIELDS`) + `빈 결과` 배너 + `[다시 시도]`(`#apiRetryBtn`) | `tests/e2e.py` (B2) 빈 배열·빈 필드 모의 응답 |
+| 안정성 — 5xx·네트워크 오류 폴백 | `assets/app.js` `showApiError(err)` → `apiStatusBannerHTML()` · `retryApiFetch()` → `fetchLiveApi()` | `#apiStatus[data-api-state="error"][data-api-code="UPSTREAM_ERROR"]`에 `실시간 API 연결 실패(사유) — 임시 스냅샷 표시 중` + `[다시 시도]` 버튼. 누르면 같은 요청을 다시 보내 live로 복구 | `tests/e2e.py` (B) HTTP 500 모의 → `[다시 시도]` 클릭 → 200 복구 |
+| 안정성 — 초기 상태 안내 | `scripts/build_site.py` `api_status_html()` · `api_state_guide_html()` | 첫 HTML의 `#apiStatus[data-api-state="loading"][data-slow-ms="1200"][data-timeout-ms="8000"]`와 `#apiStateGuide`(지연·빈 결과·오류 → 폴백/재시도 안내) | `curl -s https://passport-check-genrank.pages.dev/ \| grep -o 'id="apiStateGuide"'` |
+| 데이터의 새 쓰임 — API 응답 기반 | `assets/app.js` `fetchLiveApi()` → `applyLiveRankings()` → `rankedUniverse()`·`topCategoryItems()` → `renderResult()` · `refreshAfterApiChange()` · `applyDefaultSample()` | 결과 카드의 나라·순서·순위·점수가 GenRank.com API v2 응답에서 나옵니다. 응답 전에는 `실시간 GenRank API 불러오는 중…`, 응답 후에는 `실시간 API · {측정 주} · {count}개국 수신`이 결과 카드 상단·`#resultOrigin`·`#apiStatus`·`#crossInsights`·`#crossStatus`에 일관 표시 | 페이지를 열고 `#apiStatus` · `#result .result-eyebrow` · `#crossInsights [data-cross-live]` 문구 확인 · `tests/e2e.py` (A) 모의 API 200(1위 베트남 555.1·2026-53주)로 카드 순서·점수 일치 확인 |
+| 서버 프록시 | `functions/api/genrank/[[path]].js` `onRequest(context)` | 허용 경로만 통과(`categories/places-travel-countries/rankings` 등) · `language=ko|en|ja`만 통과 · API 키는 서버 환경변수 `GENRANK_API_KEY`에만 · 업스트림 8초 `AbortController` · 403 `PATH_NOT_ALLOWED` · 405 `METHOD_NOT_ALLOWED` · 502 `UPSTREAM_ERROR` · 503 `NO_API_KEY` | `curl -i 'https://passport-check-genrank.pages.dev/api/genrank/categories/places-travel-countries/rankings?language=ko'` → 200 · `curl -i 'https://passport-check-genrank.pages.dev/api/genrank/evil/path'` → 403 |
+| 핵심 기능 — 결과 뒤 다음 행동 | `assets/app.js` `nextActionsHTML()` · `handleResultClick()` · 정적 조각 `scripts/static_result.json`(생성 `scripts/capture_static_result.py`) | 불가/주의 카드: `최소 손실 대안 1클릭 전환`(`[data-jump-country]`) · `정부24 여권 재발급 신청 (온라인 재발급)`(`a[data-action="renewal-gov24"]`) · `재발급 알림 .ics 저장`(`[data-card-ics]`) / 가능 카드: `출국 전 체크리스트`(`[data-checklist-toggle]`) | 첫 화면 기본 결과에서 바로 클릭 · `tests/e2e.py` (A2) 체크리스트 토글·.ics 다운로드·1클릭 전환·정부24 href · `curl -s .../ \| grep -c '최소 손실 대안 1클릭 전환'` → 3 |
+| 다시 찾아올 이유 | `scripts/build_site.py` `my_passport_html()` · `assets/app.js` `renderMyPassport()` · `ddayHTML()` · `historyHTML()` · `buildDdayICS()` | `#myPassport` 1줄 헤더: 출국 6개월 전 재발급 D-day · .ics 리마인더 · 최근 검산 3건. 만료일 저장 → D-day 상태판·`.ics` 2종·최근 검산 3건 | 만료일 저장 후 새로고침 · `tests/e2e.py` 내 여권 저장·D-day·기록 3건 |
+| 탑승권 PNG 간격 | `assets/app.js` `renderReceiptCanvas()` (`boxTop = 938`) | 하단 녹색 대안 박스 아랫줄과 `기준일` 글자 사이 11px | `tests/e2e.py` `v5: 탑승권 녹색 대안 박스 아랫줄과 '기준일' 글자 간격 8~12px (gap=11px)` |
+
 ## v4 업데이트 (2026-12-27) — 독창성·새 사실·디자인·OG·안정성 대응
 
 1. **여권 생존 탑승권 / 탈락 영수증 (`#receiptCard`)** — 검산 결과 바로 아래에서 Canvas로 **1080×1350 PNG**를 실제로 그립니다. PASS/DENIED 출입국 도장(AI 1순위 나라 판정), `AI가 꼽은 TOP N 중 내 여권 생존율 XX%`, 탈락한 최고 AI 추천 나라와 부족 일수, 가장 점수 손실이 적은 대안 1곳, 기준일·GenRank 측정 주·`출처: GenRank.com`. `[PNG 저장]`(`canvas.toBlob` → `여권검산_탑승권_{출국일}.png`)·`[공유 링크 복사]`.
@@ -58,9 +81,13 @@ python3 -m http.server 8000
 정적 페이지를 다시 만들려면(선택):
 
 ```bash
-python3 scripts/build_site.py                                    # 스냅샷만
-SITE_URL=https://<배포주소> python3 scripts/build_site.py        # canonical/og:url/sitemap.xml 포함
+python3 apps/genrank-mvp/scripts/capture_static_result.py         # v5: 기본 예시 결과 정적 조각(scripts/static_result.json) 재캡처
+python3 apps/genrank-mvp/scripts/build_site.py --site-url https://passport-check-genrank.pages.dev --pretty-urls
 ```
+
+- `capture_static_result.py`는 `index.html?static=1`을 headless Chromium으로 열어(API 호출 없음) `#result`의 실제 렌더 결과와 폼 상태(목적 칩·날짜)를 JSON으로 저장합니다. `build_site.py`는 그 조각을 첫 HTML의 `#result`와 폼에 그대로 넣습니다.
+- `?static=1`은 API를 호출하지 않고 기본 예시 결과만 그리는 미리보기 모드입니다(정적 캡처용).
+- `index.html` 첫 HTML은 `#apiStatus[data-api-state="loading"]`·`#apiStateGuide`·`#result`(기본 예시 결과, 숨김 아님)를 포함합니다.
 
 ## 데이터 모드: 스냅샷 vs 실시간 API
 
@@ -157,9 +184,11 @@ genrank-mvp/
 ├─ netlify.toml, netlify/functions/genrank.js   Netlify 프록시(선택·미변경)
 ├─ scripts/build_site.py         스냅샷 데이터·정적 페이지 빌더(빌드 시 OG 20장 생성)
 ├─ scripts/build_og.py           페이지별 OG 이미지 생성기(Pillow·Pretendard)
+├─ scripts/capture_static_result.py  v5: 기본 예시 결과 정적 조각 캡처(Playwright)
+├─ scripts/static_result.json    v5: 첫 HTML에 넣는 기본 예시 결과 조각(#result)·폼 상태
 ├─ scripts/refresh_snapshot.py   API 키로 주간 스냅샷 갱신
 ├─ scripts/og.html               OG 이미지 원본
-├─ tests/e2e.py                  Playwright 헤드리스 E2E (v4 1,038검사: 탑승권 PNG·교차 발견·빈결과/느린응답·OG 20장·모바일)
+├─ tests/e2e.py                  Playwright 헤드리스 E2E (v5 1,130검사: 기본 결과·상태 3종·탑승권 PNG 간격·교차 발견·OG 20장·모바일)
 ├─ robots.txt, site.webmanifest
 └─ README.md
 ```
@@ -169,13 +198,13 @@ genrank-mvp/
 | 항목 | 작품에서 확인할 곳 |
 |---|---|
 | 독창성 | AI 추천 나라를 여권 규정과 대조해 “내 여권 통과 판정 + 가장 늦은 입국일”을 내는 형식. 같은 날짜라도 목적·여권 만료일에 따라 결과가 달라짐. |
-| 데이터의 새 쓰임 | GenRank.com 질문별 1~3위 + 국가 카테고리 순위를 외교부·공관 여권 규정, 정부24 재발급 안내와 결합. “일본 0개월·몰디브 1개월·솅겐 3개월” 같은 사실을 화면 `여기서 나온 사실`에 근거와 함께 표시. |
+| 데이터의 새 쓰임 | GenRank.com 질문별 1~3위 + 국가 카테고리 순위를 외교부·공관 여권 규정, 정부24 재발급 안내와 결합. **기본 예시 결과의 나라·순위·점수는 실시간 API 응답에서 나오고**, 응답 전엔 `실시간 GenRank API 불러오는 중…`, 응답 후엔 `실시간 API · {측정 주} · {count}개국 수신`을 결과 상단·`#apiStatus`·`#crossInsights`에 표시. “일본 0개월·몰디브 1개월·셰겐 3개월” 같은 사실을 화면 `여기서 나온 사실`에 근거와 함께 표시. |
 | 사용자와 문제 | 첫 화면 한 줄 “AI가 1위로 꼽은 나라, 내 여권으로 갈 수 있나.” / 샘플 5종 원클릭 / **내 여권 저장 → D-day 상태판·.ics 리마인더·최근 검산 기록 3건**으로 다시 찾아올 이유. |
-| 핵심 기능 | 샘플 5종·직접 입력 모두 즉시 판정·차트·요약 복사·.txt·.ics·정부24 링크. **카드 안 다음 행동**(불가→최고 점수 대안 1클릭 이동, 가능→체크리스트·상세 규정)까지 한 화면에서 이어짐. |
+| 핵심 기능 | 샘플 5종·직접 입력 모두 즉시 판정·차트·요약 복사·.txt·.ics·정부24 링크. **첫 HTML의 기본 결과 카드에 다음 행동 4종을 정적으로 포함**(최소 손실 대안 1클릭 전환·정부24 온라인 재발급·재발급 마지노선 .ics 저장·출국 전 체크리스트, 정적 HTML에서 바로 확인 가능). |
 | 디자인과 만듦새 | 여권·검산표 모티프(종이·먹·인주 적·여권 녹), 그라데이션·이모지·유리 효과 없음. Pretendard 서브셋, 390px 가로 넘침 0, 모바일 결과 스크롤 중 sticky 판정 요약 바, `tabular-nums`. |
 | 검색 노출 | 정적 HTML에 본문 포함(역설 리포트·스트립·탈락 점수 카드도 첫 HTML에 정적), `noindex` 없음, `robots.txt Allow: /`·sitemap 20 URL. 20페이지 모두 고유 title·description·`canonical`=`og:url`·`og:title`=title, **20페이지 모두 JSON-LD(WebApplication+FAQPage, 페이지별 3문항)**. 결과에 `공유 링크 복사`. 국가 12개·질문 7개 별도 주소. |
 | GenRank.com 연결 | **데이터 옆 인라인 GenRank.com 링크(20페이지 338개)**: 결과 카드 순위 배지·점수 옆 `GenRank 카테고리`·`이 나라 GenRank 페이지`·`이 질문 GenRank 페이지` 칩, 역설 히어로 카테고리 원문, 막대 10행 각 `↗`, 6개월 오해 스트립·탈락 점수 목록, 질문 칩 8개 `↗`, 질문별 추천 21개 나라·질문 7개, 규칙 표 12개, `#apiStatus`·`#resultOrigin` 링크, 나라 페이지 `GenRank에서 보기`·질문 페이지 제목 옆 버튼. **API v2 실시간 응답이 1차 데이터**, 상태 막대에 응답 시각·수신 국가 수. 모든 링크는 `data.js` 검증 URL. |
-| 안정성 | API 키는 서버 환경변수에만(브라우저·저장소에 없음). 빈 입력·잘못된 날짜·지난 날짜·**API 오류(HTTP 500·429·503·네트워크) 사유 표시 + 다시 시도 + 스냅샷 대체**. README에 실행법·API 경로. |
+| 안정성 | API 키는 서버 환경변수에만(브라우저·저장소에 없음). 빈 입력·잘못된 날짜·지난 날짜. **API 상태 처리: 1200ms 느린 응답 경고 · 8000ms AbortController 타임아웃 · 빈 결과(EMPTY_RANKINGS) 배너 · 5xx/네트워크 오류 폴백 배너 + `[다시 시도]`** — 함수명·재현 방법은 위 `심사 확인 포인트 (코드 위치)` 표. |
 | 확산(인기상) | 시연 영상·소개 글은 제출 전 성윤님 단계(아래 제출 가이드 참고). |
 
 ## 테스트
@@ -185,6 +214,7 @@ genrank-mvp/
 python3 apps/genrank-mvp/tests/e2e.py --evidence evidence
 ```
 
+- v5(2026-12-28): 초기 HTML '스냅샷/저장 자료' 오인 문구 제거·`#apiStateGuide`·기본 예시 결과 정적 카드(5장)·다음 행동 4종(정적 존재 + 체크리스트 토글·.ics 다운로드·1클릭 전환·정부24 href 실제 작동)·실시간 API 문구 일관(6곳)·오류/빈 결과 `임시 스냅샷 표시 중 · 다시 시도`·탑승권 PNG 녹색 박스–기준일 간격 11px(8~12px) — **1,130/1,130 통과**, 에러 0건.
 - 샘플 5종 판정·차트·복사·.txt/.ics 다운로드, 직접 입력 엣지(빈 값·만료·6개월 경계·밤 비행기·나라 직접 선택·URL 파라미터), 모바일 390/360 가로 넘침, 내부 링크 19개 페이지 200 확인.
 - v4(2026-12-27): 탑승권 Canvas 1080×1350·PNG 다운로드·공유 링크, 교차 발견 4카드(착시율·대안 쌍·절벽 타임라인 SVG·다국어 온도차), 빈 결과(EMPTY_RANKINGS·EMPTY_FIELDS)·느린 응답 모의, OG 20장 파일·메타, 모바일 390·360 넘침 0 — **1,038/1,038 통과**, 에러 0건.
 - v3(2026-12-26): 첫 화면 접힘(1280×720·390×844), GenRank 링크 감사(카드·역설 행 10·스트립 4·질문 칩 8·추천 7행·규칙 표 12·하위 페이지·20페이지 338개 전부 검증 URL), ‘내 여권 탈락 점수’ 동적 계산(4개월 71.1%·1개월 100%·6개월 58.3%·저장 여권 0.0%), 질문 칩·결과 카드·역설·하위 페이지 링크, 공유 링크 복사, 20페이지 JSON-LD·고유 주소, 390·360 40회 로드 넘침 0 — **627/627 통과**, 콘솔·페이지·네트워크·외부 요청 에러 0건.
