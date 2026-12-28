@@ -46,6 +46,18 @@ def kst_today() -> str:
     return datetime.now(timezone(timedelta(hours=9))).date().isoformat()
 
 
+STATIC_RESULT_FILE = _SCRIPTS_DIR / "static_result.json"
+
+
+def load_static_result() -> dict:
+    """scripts/capture_static_result.py가 Playwright로 뽑은 기본 샘플 결과 조각(JSON).
+    index.html 첫 HTML에 그대로 넣어 JS 실행 전·정적 크롤러도 다음 행동 버튼/링크를 볼 수 있게 한다."""
+    try:
+        return json.loads(STATIC_RESULT_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 def build_i18n_data() -> dict:
     """다국어(영어=북미 지수, 일본어 지수) 실측 스냅샷 → data.js용 dict."""
     indices = {}
@@ -674,7 +686,8 @@ def read_time_meta(title: str, desc: str, page_path: str, og_image_path: str, og
   <meta name="twitter:image:alt" content="{esc(alt)}">"""
 
 
-def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: str | None = None) -> str:
+def header_html(prefix: str, mode_text: str = "API 연결 중…", home_href: str | None = None) -> str:
+    """상단 바 — v5: 첫 HTML의 배지 기본 상태는 'API 연결 중…'(실시간 GenRank API 불러오는 중). JS가 응답 상태에 따라 live/error/empty로 바꾼다."""
     home = home_href if home_href is not None else f"{prefix}index.html"
     return f"""<header class="topbar">
   <div class="wrap topbar-in">
@@ -691,7 +704,7 @@ def header_html(prefix: str, mode_text: str = "스냅샷 2026-52", home_href: st
       <a href="{home}#rules">나라별 규정</a>
       <a href="{home}#sources">출처</a>
     </nav>
-    <span class="mode-badge" id="modeBadge" data-mode="snapshot" title="GenRank.com 2026-52주({EDITION_DATE_KO} 에디션) 스냅샷">{esc(mode_text)}</span>
+    <span class="mode-badge" id="modeBadge" data-mode="loading" title="실시간 GenRank API 불러오는 중…">{esc(mode_text)}</span>
   </div>
 </header>"""
 
@@ -745,8 +758,8 @@ def my_passport_html() -> str:
     return """<div class="my-passport" id="myPassport" aria-labelledby="myPassportTitle">
       <div class="mp-save" id="passportSaveCard">
         <div class="mp-head">
-          <h3 id="myPassportTitle">내 여권 저장 <small>이 브라우저에만 저장 · 로그인 없음</small></h3>
-          <p class="mp-sub">만료일과 별명만 저장합니다. 여권번호·이름은 받지 않고 서버로 보내지 않아요(localStorage). 다음에 열면 바로 <strong>내 여권 D-day 상태판</strong>이 보입니다.</p>
+          <h3 id="myPassportTitle">내 여권 저장 <small>다시 오면 바로 — 출국 6개월 전 재발급 D-day · .ics 리마인더 · 최근 검산 3건 (이 브라우저에만 저장)</small></h3>
+          <p class="mp-sub">만료일과 별명만 저장합니다. 여권번호·이름은 받지 않고 서버로 보내지 않아요(localStorage). 다음에 열면 <strong>내 여권 D-day 상태판</strong>과 <strong>.ics 리마인더</strong>, <strong>최근 검산 3건</strong>이 바로 보입니다.</p>
         </div>
         <div class="mp-fields">
           <div class="field mp-nick"><label for="passNick">별명 <span class="opt">선택</span></label><input type="text" id="passNick" name="passNick" maxlength="20" placeholder="예: 내 여권" autocomplete="off"></div>
@@ -776,11 +789,21 @@ def _fmt1(n) -> str:
 
 
 def api_status_html() -> str:
-    """결과 바로 위의 실시간 API 상태 막대(첫 HTML은 불러오는 중 상태, JS가 응답에 따라 다시 그린다)."""
-    return ("<div class=\"api-status\" id=\"apiStatus\" data-api-state=\"loading\" role=\"status\" aria-live=\"polite\">"
+    """결과 바로 위의 실시간 API 상태 막대(첫 HTML은 '실시간 API 불러오는 중…' 상태, JS가 응답에 따라 다시 그린다)."""
+    return ("<div class=\"api-status\" id=\"apiStatus\" data-api-state=\"loading\" data-slow-ms=\"1200\" data-timeout-ms=\"8000\" role=\"status\" aria-live=\"polite\">"
             "<span class=\"api-dot is-loading\" aria-hidden=\"true\"></span>"
-            "<span class=\"api-text\"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2</span>"
+            "<span class=\"api-text\"><strong>실시간 API 불러오는 중…</strong> · GenRank.com API v2 · 응답이 도착하면 측정 주와 수신 국가 수를 표시합니다</span>"
             f"<a class=\"api-src\" href=\"{CATEGORY_URL}\" target=\"_blank\" rel=\"noopener\">GenRank.com 카테고리 원문 ↗</a></div>")
+
+
+def api_state_guide_html() -> str:
+    """#apiStatus 바로 아래 — 초기 HTML에서도 읽히는 상태 대응 안내(지연·빈 결과·오류 → 폴백/재시도)."""
+    return ("<p class=\"api-guide\" id=\"apiStateGuide\" aria-label=\"실시간 API 상태 대응 안내\">"
+            "<span class=\"ag-k\">상태 대응</span>"
+            "<span data-guide=\"slow\"><b>지연</b> 응답 1.2초 초과 → ‘응답이 느립니다’ 안내 · 최대 8초 대기(AbortController)</span>"
+            "<span data-guide=\"empty\"><b>빈 결과</b> 응답이 비면 빈 결과 배너 + [다시 시도]</span>"
+            "<span data-guide=\"error\"><b>오류·시간 초과</b> 임시 스냅샷 표시 중 + [다시 시도]</span>"
+            "</p>")
 
 
 HURDLE_GROUPS = [
@@ -1260,7 +1283,10 @@ def _cross_static(data: dict) -> str:
         f'<p class="ci-note">{esc(excl_txt)}. 언어별 GenRank.com 지수는 같은 카테고리(categories/places-travel-countries)를 서로 다른 AI 답변 모집단으로 따로 측정합니다 — 실시간 API language=ko·en·ja 응답 기준. '
         f'<a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 원문 ↗</a></p></article>')
 
-    return blind + altpairs + cliff + i18n
+    live_line = ('<p class="ci-live-line is-loading" data-cross-live>'
+                 '<span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> '
+                 '응답이 도착하면 아래 4개 계산을 이번 주 API 응답으로 다시 그립니다.</p>')
+    return live_line + blind + altpairs + cliff + i18n
 
 
 def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") -> str:
@@ -1291,6 +1317,24 @@ def jsonld_page(desc: str, page_path: str, faqs: list, name_suffix: str = "") ->
 
 
 def build_index(data: dict) -> str:
+    # v5: 기본 예시 결과(인기 전체 TOP 5 × 3월 도쿄 샘플 날짜) 정적 조각 — JS 실행 전·정적 크롤러도 다음 행동 버튼/링크를 첫 HTML에서 본다.
+    sr = load_static_result()
+    sform = sr.get("form") or {"purpose": "all", "dep": "", "nights": "3", "exp": "", "overnight": False, "sample": ""}
+    active_purpose = sform.get("purpose") or "all"
+    active_sample = sform.get("sample") or ""
+    purpose_source = sr.get("purpose") or {}
+    result_html = sr.get("result_html") or '<div id="result" class="result" hidden aria-live="polite"></div>'
+    dep_val_attr = f' value="{esc(sform.get("dep"))}"' if sform.get("dep") else ""
+    exp_val_attr = f' value="{esc(sform.get("exp"))}"' if sform.get("exp") else ""
+    nights_sel = str(sform.get("nights") or "3")
+    overnight_checked = " checked" if sform.get("overnight") else ""
+    p_link_href = purpose_source.get("linkHref") or CATEGORY_URL
+    p_link_text = purpose_source.get("linkText") or "GenRank.com 국가 카테고리 종합 순위"
+    p_week_text = purpose_source.get("week") or f"· {EDITION_WEEK}주"
+    night_labels = [("1", "1박 2일"), ("2", "2박 3일"), ("3", "3박 4일"), ("4", "4박 5일"), ("5", "5박 6일"),
+                    ("6", "6박 7일"), ("7", "7박 8일"), ("8", "8박 9일"), ("10", "10박 11일"), ("14", "14박 15일")]
+    nights_options = "".join(f'<option value="{v}"{" selected" if v == nights_sel else ""}>{esc(lbl)}</option>' for v, lbl in night_labels)
+
     title = "여권검산 — AI가 뽑은 나라, 내 여권으로 갈 수 있나"
     desc = ("출국일과 여권 만료일을 넣으면, GenRank.com이 이번 주 AI 6곳의 답에서 뽑은 나라별로 "
             "여권 잔여 유효기간을 30초 만에 검산합니다. AI가 꼽은 TOP N 중 내 여권 생존율과 출입국 판정을 담은 "
@@ -1301,17 +1345,19 @@ def build_index(data: dict) -> str:
     meta = read_time_meta(title, desc, "index.html", "assets/og/index.png", og_alt)
 
     # purpose chips — 칩 옆에 GenRank.com 질문 원문 링크(↗)를 붙인다 (data.js의 qUrl만 사용)
+    all_on = active_purpose == "all"
     chip_buttons = [
         '<span class="chip-wrap">'
-        '<button type="button" class="chip is-active" aria-pressed="true" data-purpose="all">인기 전체</button>'
+        f'<button type="button" class="chip{" is-active" if all_on else ""}" aria-pressed="{"true" if all_on else "false"}" data-purpose="all">인기 전체</button>'
         f'<a class="chip-src" href="{CATEGORY_URL}" target="_blank" rel="noopener" aria-label="인기 전체 GenRank.com 국가 카테고리 순위 보기" title="GenRank.com 국가 카테고리 순위 보기">↗</a>'
         '</span>'
     ]
     for p in PURPOSES:
         qurl = f"{GENRANK_BASE}/ko-kr/q/{p['qSlug']}"
+        p_on = active_purpose == p["id"]
         chip_buttons.append(
             f'<span class="chip-wrap">'
-            f'<button type="button" class="chip" aria-pressed="false" data-purpose="{p["id"]}">{esc(p["chip"])}</button>'
+            f'<button type="button" class="chip{" is-active" if p_on else ""}" aria-pressed="{"true" if p_on else "false"}" data-purpose="{p["id"]}">{esc(p["chip"])}</button>'
             f'<a class="chip-src" href="{qurl}" target="_blank" rel="noopener" aria-label="{esc(p["label"])} 질문 GenRank.com에서 보기" title="GenRank.com 질문 원문: {esc(p["question"])}">↗</a>'
             f'</span>'
         )
@@ -1319,8 +1365,9 @@ def build_index(data: dict) -> str:
     # sample chips
     sample_buttons = []
     for s in data["samples"]:
+        s_on = active_sample == s["id"]
         sample_buttons.append(
-            f'<button type="button" class="sample" data-sample="{s["id"]}">'
+            f'<button type="button" class="sample{" is-active" if s_on else ""}" data-sample="{s["id"]}">'
             f'<span class="sample-dot" aria-hidden="true"></span>{esc(s["label"])}</button>'
         )
 
@@ -1389,13 +1436,13 @@ def build_index(data: dict) -> str:
         ("입력한 날짜는 어디로 보내지나요?",
          "어디로도 보내지 않습니다. 여권 번호·이름·생년월일은 아예 입력하지 않고, 출국일·여행 기간·여권 만료일만 브라우저 안에서 계산합니다. ‘내 여권 저장’을 누르면 만료일과 별명만 이 브라우저의 localStorage에 남고 서버로 보내지 않습니다. 최근 검산 기록(최대 3건)도 같은 브라우저에만 저장됩니다."),
         ("GenRank.com API를 실제로 쓰나요?",
-         "네. 페이지를 열 때마다 서버리스 프록시(GET /api/genrank/categories/places-travel-countries/rankings)로 GenRank.com API v2의 이번 주 국가 순위를 읽어 결과 카드·역설 리포트·차트·교차 발견을 그 값으로 만듭니다. 국가 카테고리는 language=ko(한국어 주간)·language=en(북미 월간)·language=ja(일본어 월간) 세 지수를 함께 읽어 비교합니다. 상태 막대에 응답 시각·측정 주·받은 국가 수가 표시되고, 연결에 실패하거나 응답이 비어 있으면 사유와 함께 마지막 저장 스냅샷으로 임시 표시 중임을 알려 줍니다. 응답이 1.2초 이상 늦으면 '응답이 느립니다' 안내를 띄우고 8초까지 기다린 뒤 중단합니다. API 키는 서버 환경변수에만 있고 브라우저로 보내지 않습니다."),
+         "네. 페이지를 열 때마다 서버리스 프록시(GET /api/genrank/categories/places-travel-countries/rankings)로 GenRank.com API v2의 이번 주 국가 순위를 읽어 결과 카드·역설 리포트·차트·교차 발견을 그 값으로 만듭니다. 국가 카테고리는 language=ko(한국어 주간)·language=en(북미 월간)·language=ja(일본어 월간) 세 지수를 함께 읽어 비교합니다. 상태 막대에 '실시간 API · {측정 주} · {수신 국가 수}개국 수신'과 응답 시각이 표시되고, 연결에 실패하거나 응답이 비어 있으면 그때만 사유와 함께 '임시 스냅샷 표시 중' 배너와 [다시 시도] 버튼을 띄웁니다. 응답이 1.2초 이상 늦으면 '응답이 느립니다' 안내를 띄우고 8초까지 기다린 뒤 AbortController로 중단합니다. API 키는 서버 환경변수에만 있고 브라우저로 보내지 않습니다."),
         ("탑승권 PNG 카드는 무엇인가요?",
          "검산 결과와 실시간 GenRank.com 점수를 조합해 출입국 심사 스타일의 1080×1350 PNG 카드를 브라우저 Canvas로 그립니다. PASS/DENIED 도장, AI가 꼽은 TOP N 중 내 여권 생존율, 탈락한 최고 AI 추천과 부족 일수, 가장 점수 손실이 적은 대안, 기준일과 출처(GenRank.com)가 들어가고 [PNG 저장]으로 내려받아 인스타그램 스토리나 단체 채팅방에 바로 올릴 수 있습니다. 날짜는 서버로 보내지 않고 이 브라우저에서만 그립니다."),
         ("AI 추천 착시율·골든타임 절벽 타임라인은 어떻게 계산하나요?",
          "GenRank.com 국가 순위 상위 10곳(및 상위 50곳 안 규정 대조 12개국)의 점수 합에서 입국일 기준 6개월 여권 규정이 걸린 나라의 점수 비중과 0~3개월 규정 나라의 점수 비중을 비교해 착시율(Blind-Spot Index)을 구합니다. 골든타임 절벽 타임라인은 내 여권 만료일을 기준으로 출국일을 오늘부터 만료일까지 하루씩 옮겨 가며, 6개월·3개월·1개월·0개월(일본) 절벽에서 상위 10곳 총점 중 몇 %가 사라지는지 단계형 차트로 보여 줍니다."),
         ("한국어·영어·일본어 지수는 어떻게 다른가요?",
-         "GenRank.com은 같은 국가 카테고리를 언어별 지수로 따로 측정합니다(language=ko 한국어 주간, language=en 북미 월간, language=ja 일본어 월간). 여권검산은 세 지수의 TOP 10과 내 여권 생존율을 나란히 비교해, 같은 나라인데도 지수 언어에 따라 순위가 얼마나 달라지는지(온도차)와 어느 나라가 겹치는지 보여 줍니다. API가 응답하지 않으면 2026-12-27 09:39 KST에 실측한 스냅샷으로 표시합니다."),
+         "GenRank.com은 같은 국가 카테고리를 언어별 지수로 따로 측정합니다(language=ko 한국어 주간, language=en 북미 월간, language=ja 일본어 월간). 여권검산은 세 지수의 TOP 10과 내 여권 생존율을 나란히 비교해, 같은 나라인데도 지수 언어에 따라 순위가 얼마나 달라지는지(온도차)와 어느 나라가 겹치는지 보여 줍니다. 응답하지 않거나 비어 있을 때만 2026-12-27 09:39 KST에 실측한 스냅샷을 임시 표시하고 [다시 시도] 버튼을 띄웁니다."),
         ("AI가 추천한 나라를 그대로 가야 하나요?",
          "아니요. GenRank.com은 AI 서비스 6곳에 질문을 묻고 답변에 나온 나라를 센 ‘AI 추천 순위’입니다. 실제 여행 결정은 제약(예산·일정·동행)에 맞춰 고르시고, 이 검산기는 고른 나라의 여권 조건을 확인하는 데 쓰세요. 나라를 직접 고를 수도 있습니다."),
     ]
@@ -1444,32 +1491,23 @@ def build_index(data: dict) -> str:
         <div class="chips" id="purposeChips" role="group" aria-label="여행 목적">
           {"".join(chip_buttons)}
         </div>
-        <p class="q-source" id="purposeSource">선택한 질문: <a id="purposeLink" href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리 종합 순위</a> <span id="purposeWeek">· {EDITION_WEEK}주</span></p>
+        <p class="q-source" id="purposeSource">선택한 질문: <a id="purposeLink" href="{p_link_href}" target="_blank" rel="noopener">{esc(p_link_text)}</a> <span id="purposeWeek">{esc(p_week_text)}</span></p>
       </fieldset>
 
       <div class="field-grid">
         <div class="field field-dep">
           <label for="dep">출국일 <span class="req">필수</span></label>
-          <input type="date" id="dep" name="dep" required min="2026-12-25" max="2035-12-31" autocomplete="off">
+          <input type="date" id="dep" name="dep" required min="2026-12-25" max="2035-12-31" autocomplete="off"{dep_val_attr}>
         </div>
         <div class="field field-nights">
           <label for="nights">여행 기간</label>
           <select id="nights" name="nights">
-            <option value="1">1박 2일</option>
-            <option value="2">2박 3일</option>
-            <option value="3" selected>3박 4일</option>
-            <option value="4">4박 5일</option>
-            <option value="5">5박 6일</option>
-            <option value="6">6박 7일</option>
-            <option value="7">7박 8일</option>
-            <option value="8">8박 9일</option>
-            <option value="10">10박 11일</option>
-            <option value="14">14박 15일</option>
+            {nights_options}
           </select>
         </div>
         <div class="field field-exp">
           <label for="exp">여권 만료일 <span class="req">필수</span></label>
-          <input type="date" id="exp" name="exp" required min="2026-01-01" max="2040-12-31" autocomplete="off">
+          <input type="date" id="exp" name="exp" required min="2026-01-01" max="2040-12-31" autocomplete="off"{exp_val_attr}>
         </div>
         <div class="field field-submit">
           <label class="submit-label" for="runBtn">검산하기</label>
@@ -1480,7 +1518,7 @@ def build_index(data: dict) -> str:
         </div>
         <div class="field field-check">
           <label class="check-line" for="overnight">
-            <input type="checkbox" id="overnight" name="overnight">
+            <input type="checkbox" id="overnight" name="overnight"{overnight_checked}>
             <span class="cl-long">현지에 다음 날 도착 (밤 비행기)</span><span class="cl-short">다음 날 도착 (밤 비행기)</span>
           </label>
         </div>
@@ -1502,15 +1540,16 @@ def build_index(data: dict) -> str:
     </div>
 
     {api_status_html()}
+    {api_state_guide_html()}
 
-    <div id="result" class="result" hidden aria-live="polite"></div>
+    {result_html}
 
     {my_passport_html()}
 
     <details class="hero-more">
       <summary>여권검산이 다른 점 5가지 — GenRank API v2 실시간 · 질문별 3곳 · 6개월 오해 · 내 여권 저장 · 탑승권 PNG</summary>
       <ul class="hero-points">
-        <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 연결 실패 사유와 저장 스냅샷 대체를 화면에 그대로 표시</span></li>
+        <li>{CHECK_SVG}<span>GenRank.com API v2 <strong>실시간 응답</strong>으로 국가 순위를 그립니다 — 느린 응답(1.2초)·빈 결과·오류 때 화면 상태 안내와 [다시 시도]까지 그대로 표시</span></li>
         <li>{CHECK_SVG}<span>질문별 AI 추천 3곳으로 바로 검산 — “겨울에 따뜻한 나라”, “첫 해외여행” 등 7개 질문</span></li>
         <li>{CHECK_SVG}<span>“여권 6개월”은 만능이 아님 — 일본 0개월, 몰디브 1개월, 솅겐 3개월, 동남아 6개월</span></li>
         <li>{CHECK_SVG}<span>내 여권을 저장하면 D-day 상태판과 .ics 리마인더 · 입력한 날짜는 브라우저 밖으로 나가지 않음</span></li>
@@ -1526,7 +1565,7 @@ def build_index(data: dict) -> str:
       <p>GenRank.com 국가 순위 상위 10곳과 나라별 여권 규정을 나란히 놓으면 보이는 것 — AI가 많이 꼽을수록 여권을 더 오래 요구합니다.</p>
     </div>
     <div id="paradoxBody" class="paradox-body">{_paradox_static(data)}</div>
-    <p class="paradox-status" id="paradoxStatus"><span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com {EDITION_WEEK}주({FETCHED_AT} 확인) 기준 — 페이지가 열리면 GenRank.com API v2 실시간 응답으로 다시 계산합니다.</p>
+    <p class="paradox-status" id="paradoxStatus"><span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> 응답이 도착하면 이번 주 API 응답으로 아래 계산을 다시 그립니다.</p>
     <p class="paradox-foot">계산 방식: 점수 = GenRank.com 국가 카테고리 점수(질문 7개 합산) · 허들 = 외교부·각국 공관 안내의 여권 잔여 유효기간 기준(입국일·출국일 기준, {FETCHED_AT} 확인). 국가 순위는 페이지를 열 때마다 <strong>GenRank.com API v2</strong>(GET /api/genrank/categories/places-travel-countries/rankings)로 다시 읽습니다.</p>
   </section>
 
@@ -1537,7 +1576,7 @@ def build_index(data: dict) -> str:
       <p>GenRank.com 추천 점수와 나라별 여권 규정을 곱해야만 보이는 숫자 — 외교부 안내만으로도, GenRank.com 순위만으로도 알 수 없는 것들입니다.</p>
     </div>
     <div id="crossInsights" class="cross-insights">{_cross_static(data)}</div>
-    <p class="cross-status" id="crossStatus"><span class="api-tag is-snapshot">저장 스냅샷</span> GenRank.com {EDITION_WEEK}주({FETCHED_AT} 확인) 기준 정적 계산 — 페이지가 열리면 실시간 API로 다시 계산합니다.</p>
+    <p class="cross-status" id="crossStatus"><span class="api-tag is-loading">실시간 GenRank API 불러오는 중…</span> 응답이 도착하면 교차 발견 4개 카드를 이번 주 API 응답으로 다시 계산합니다.</p>
   </section>
 
   <section id="recommend" class="wrap section recommend" aria-labelledby="recommendTitle">
@@ -1582,7 +1621,7 @@ def build_index(data: dict) -> str:
       <article class="source-block">
         <h3>① GenRank.com <small>AI 추천 데이터</small></h3>
         <p>GenRank.com은 ChatGPT·네이버 AI 브리핑·Claude·Gemini·구글 AI 개요·네이버 AI탭 6곳에 질문 6,549개를 매주 묻고, 답변에 나온 브랜드를 카테고리 561개로 집계합니다. 이 서비스는 그중 <strong>국가</strong> 카테고리(브랜드 86개)와 7개 질문의 이번 주 순위를 씁니다. 같은 국가 카테고리를 언어별 지수로 따로 측정하므로(ko 한국어 주간 · en 북미 월간 · ja 일본어 월간), <strong>language=ko·en·ja</strong> 세 지수를 함께 읽어 TOP 10 온도차를 비교합니다.</p>
-        <p class="source-meta">측정 주: <strong><span data-week-label>{EDITION_WEEK}</span>주</strong> · 에디션 <span data-week-date-ko>{EDITION_DATE_KO}</span> · 방법론 {METHODOLOGY} · 패널 6곳 · 실시간 API v2 응답 기준(연결 실패 시 {FETCHED_AT} 스냅샷) · 출처: GenRank.com</p>
+        <p class="source-meta">측정 주: <strong><span data-week-label>{EDITION_WEEK}</span>주</strong> · 에디션 <span data-week-date-ko>{EDITION_DATE_KO}</span> · 방법론 {METHODOLOGY} · 패널 6곳 · 실시간 API v2 응답 기준 · 연결 실패 시에만 {FETCHED_AT} 스냅샷으로 임시 대체 · 출처: GenRank.com</p>
         <ul class="source-links">
           <li><a href="{CATEGORY_URL}" target="_blank" rel="noopener">GenRank.com 국가 카테고리</a></li>
           <li><a href="{GENRANK_BASE}/ko-kr/q/travel-countries-best-general-2" target="_blank" rel="noopener">질문 예: 첫 해외여행으로 가기 좋은 나라</a></li>
